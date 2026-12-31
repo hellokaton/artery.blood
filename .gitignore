@@ -1,0 +1,8 @@
+.blood-build/
+.build/
+*.tsv
+*.db
+*.db-wal
+*.db-shm
+bloodflow
+.DS_Store

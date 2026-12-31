@@ -1,0 +1,181 @@
+namespace bloodflow.engine
+
+@derive(Copy, Eq, Show)
+pub struct Totals {
+    pub up: u64 = 0,
+    pub down: u64 = 0,
+}
+
+@derive(Copy, Eq, Show)
+pub struct ConnMark {
+    pub up: u64 = 0,
+    pub down: u64 = 0,
+}
+
+@derive(Eq, Show)
+pub struct HostStat {
+    pub host: str,
+    pub up: u64,
+    pub down: u64,
+}
+
+pub fn HostStat.total(s: HostStat) -> u64 { s.up + s.down }
+
+/// Delta-safe, in-memory traffic accounting engine for mihomo `/connections`.
+/// Each poll adds only the growth of active connections; a restart seeds the
+/// baseline from the first snapshot and never counts historical bytes again.
+pub struct Engine {
+    pub rows: Map<str, Totals>,
+    priv active: Map<str, ConnMark>,
+    priv seeded: bool,
+}
+
+pub fn Engine.new() -> Engine {
+    Engine {
+        rows: Map.new<str, Totals>(),
+        active: Map.new<str, ConnMark>(),
+        seeded: false,
+    }
+}
+
+fn sub_u64(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+fn row_key(day: u64, host: str, chain: str, process: str, rule: str) -> str {
+    "$day|$host|$chain|$process|$rule"
+}
+
+fn add_row(mut e: Engine, day: u64, host: str, chain: str, process: str, rule: str, du: u64, dd: u64) {
+    let key = row_key(day, host, chain, process, rule)
+    let prev = e.rows.lookup(key) ?? Totals {}
+    e.rows.insert(move key, Totals { up: prev.up + du, down: prev.down + dd })
+}
+
+/// Apply one `/connections` snapshot. Returns bytes attributed in this sample.
+pub fn Engine.apply_sample(mut e: Engine, resp: bloodflow.model.ConnectionsResponse, day: u64) -> u64 {
+    let next = Map.new<str, ConnMark>()
+    let before = e.seeded
+    let added: u64 = 0
+    for c in resp.connections {
+        let mark = ConnMark { up: c.upload, down: c.download }
+        let du: u64 = 0
+        let dd: u64 = 0
+        if e.active.lookup(c.id) is .Some(prev) {
+            du = sub_u64(c.upload, prev.up)
+            dd = sub_u64(c.download, prev.down)
+        } else if before {
+            // A connection first observed after seeding: count its bytes from zero.
+            du = c.upload
+            dd = c.download
+        }
+        next.insert(c.id.clone(), mark)
+        if du > 0 || dd > 0 {
+            add_row(mut e, day, c.target(), c.chain(), c.metadata.process, c.rule, du, dd)
+            added += du + dd
+        }
+    }
+    e.active = next
+    e.seeded = true
+    added
+}
+
+fn split_row(key: str) -> Vec<str> { key.split("|") }
+
+/// Aggregate rows by host for one UTC day, or all days when `day == .None`.
+pub fn Engine.top_hosts(e: Engine, day: Option<u64>, limit: u64) -> Vec<HostStat> {
+    let acc = Map.new<str, Totals>()
+    e.rows.for_each({ key, val =>
+        let parts = split_row(key)
+        if parts.len() < 5 { return }
+        if day is .Some(d) {
+            let row_day = std.num.parse_u64(parts[0]) ?? std.u64.MAX
+            if row_day != d { return }
+        }
+        let host = parts[1]
+        let prev = acc.lookup(host) ?? Totals {}
+        acc.insert(host.clone(), Totals { up: prev.up + val.up, down: prev.down + val.down })
+    })
+    let out: Vec<HostStat> = []
+    acc.for_each({ host, t =>
+        out.push(HostStat { host: host.clone(), up: t.up, down: t.down })
+    })
+    out.sort_by({ (a: HostStat, b: HostStat) -> std.Ordering =>
+        let ta = a.total()
+        let tb = b.total()
+        if ta > tb { .Less } else if ta < tb { .Greater } else { .Equal }
+    })
+    if out.len() > limit { out.slice(0, limit) } else { out }
+}
+
+pub fn Engine.summary(e: Engine, day: Option<u64>) -> Totals {
+    let out = Totals {}
+    e.rows.for_each({ key, val =>
+        let parts = split_row(key)
+        if parts.len() < 5 { return }
+        if day is .Some(d) {
+            let row_day = std.num.parse_u64(parts[0]) ?? std.u64.MAX
+            if row_day != d { return }
+        }
+        out.up += val.up
+        out.down += val.down
+    })
+    out
+}
+
+/// Persist compact row totals as TSV. Active connection markers are intentionally
+/// not persisted: a restart re-seeds from the live snapshot to avoid double count.
+pub fn Engine.save(e: Engine, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    e.rows.for_each({ key, val =>
+        out.push("$key\t${val.up}\t${val.down}\n")
+    })
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(out))?
+}
+
+pub fn Engine.load(path: str) -> Engine needs { std.sys.Fs } {
+    let e = Engine.new()
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return e }
+    if !exists { return e }
+    let data = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return e,
+        std.Malformed { .. } => return e,
+    }
+    for line in data.lines() {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() != 3 { continue }
+        let up = std.num.parse_u64(parts[1]) catch { _ => continue }
+        let down = std.num.parse_u64(parts[2]) catch { _ => continue }
+        e.rows.insert(parts[0].clone(), Totals { up, down })
+    }
+    e
+}
+
+test "deltas are counted once and restart seeds baseline" {
+    let e = Engine.new()
+    let c = bloodflow.model.Connection {
+        id: "one",
+        metadata: bloodflow.model.Metadata { host: "example.com", process: "curl" },
+        upload: 10, download: 100, chains: ["HK-AUTO"], rule: "DomainSuffix",
+    }
+    let r = bloodflow.model.ConnectionsResponse { connections: [c.clone()] }
+    assert e.apply_sample(r.clone(), 1) == 0 // first snapshot is a baseline
+    assert e.summary(.None).down == 0
+    let c2 = bloodflow.model.Connection { id: "one", metadata: bloodflow.model.Metadata { host: "example.com", process: "curl" }, upload: 15, download: 160, chains: ["HK-AUTO"], rule: "DomainSuffix" }
+    let r2 = bloodflow.model.ConnectionsResponse { connections: [c2] }
+    assert e.apply_sample(r2, 1) == 65
+    assert e.summary(.None).up == 5
+    assert e.summary(.None).down == 60
+    let top = e.top_hosts(.None, 10)
+    assert top.len() == 1 && top[0].host == "example.com" && top[0].down == 60
+}
+
+test "new connection after seed counts its full bytes" {
+    let e = Engine.new()
+    let empty = bloodflow.model.ConnectionsResponse {}
+    assert e.apply_sample(empty, 7) == 0
+    let c = bloodflow.model.Connection { id: "new", metadata: bloodflow.model.Metadata { host: "x.com" }, upload: 1, download: 20, chains: ["SOCIAL"] }
+    let r = bloodflow.model.ConnectionsResponse { connections: [c] }
+    assert e.apply_sample(r, 7) == 21
+    assert e.summary(.Some(7)).down == 20
+    assert e.summary(.Some(8)).down == 0
+}

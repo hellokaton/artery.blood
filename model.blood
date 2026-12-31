@@ -1,0 +1,60 @@
+namespace bloodflow.model
+
+/// One active connection from mihomo's `GET /connections`.
+@derive(std.Json)
+pub struct Metadata {
+    pub network: str = "",
+    @std.Json(rename: "type") pub kind: str = "",
+    @std.Json(rename: "destinationIP") pub destination_ip: str = "",
+    @std.Json(rename: "destinationPort") pub destination_port: str = "",
+    pub host: str = "",
+    pub process: str = "",
+    @std.Json(rename: "processPath") pub process_path: str = "",
+}
+
+@derive(std.Json)
+pub struct Connection {
+    pub id: str = "",
+    pub metadata: Metadata = Metadata {},
+    pub upload: u64 = 0,
+    pub download: u64 = 0,
+    pub chains: Vec<str> = [],
+    pub rule: str = "",
+    pub start: str = "",
+}
+
+@derive(std.Json)
+pub struct ConnectionsResponse {
+    @std.Json(rename: "downloadTotal") pub download_total: u64 = 0,
+    @std.Json(rename: "uploadTotal") pub upload_total: u64 = 0,
+    pub connections: Vec<Connection> = [],
+}
+
+/// The destination key used for attribution: host if present, otherwise IP.
+pub fn Connection.target(c: Connection) -> str {
+    if !c.metadata.host.is_empty() { return c.metadata.host.clone() }
+    if !c.metadata.destination_ip.is_empty() { return c.metadata.destination_ip.clone() }
+    "unknown"
+}
+
+/// The first proxy chain entry (the strategy group selected by mihomo).
+pub fn Connection.chain(c: Connection) -> str {
+    if c.chains.is_empty() { return "DIRECT" }
+    let first = c.chains[0]
+    if first.is_empty() { "DIRECT" } else { first.clone() }
+}
+
+pub fn decode_response(text: str) -> ConnectionsResponse fails { std.json.Bad } {
+    std.json.decode<ConnectionsResponse>(text)?
+}
+
+test "decode a connection response" {
+    let raw = r#"{"downloadTotal":123,"uploadTotal":45,"connections":[{"id":"abc","metadata":{"network":"tcp","host":"example.com","destinationIP":"1.2.3.4","destinationPort":"443","process":"curl"},"upload":10,"download":100,"chains":["HK-AUTO","HK"],"rule":"DomainSuffix"}]}"#
+    let r = decode_response(raw)?
+    assert r.download_total == 123
+    assert r.upload_total == 45
+    assert r.connections.len() == 1
+    assert r.connections[0].target() == "example.com"
+    assert r.connections[0].chain() == "HK-AUTO"
+    assert r.connections[0].upload == 10
+}
