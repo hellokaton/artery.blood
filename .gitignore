@@ -6,3 +6,6 @@
 *.db-shm
 bloodflow
 .DS_Store
+*.tsv.*
+*.alert
+*.bak

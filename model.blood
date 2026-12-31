@@ -58,3 +58,10 @@ test "decode a connection response" {
     assert r.connections[0].chain() == "HK-AUTO"
     assert r.connections[0].upload == 10
 }
+
+/// One mihomo controller polled by a `watch`/`serve` process.
+pub struct Controller {
+    pub name: str,
+    pub api: str,
+    pub db: str,
+}

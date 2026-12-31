@@ -7,7 +7,9 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/bloodflow serve --api http://127.0.0.1:9090 --db %h/.local/share/bloodflow/usage.tsv --listen 127.0.0.1:8787 --interval-ms 1000 --print-every 60
+# Set BLOODFLOW_TOKEN in ~/.config/bloodflow/env if listening beyond loopback.
+# EnvironmentFile=-%h/.config/bloodflow/env
+ExecStart=%h/.local/bin/bloodflow serve --api http://127.0.0.1:9090 --db %h/.local/share/bloodflow/usage.tsv --listen 127.0.0.1:8787 --interval-ms 1000 --print-every 60 --keep-days 90
 Restart=on-failure
 RestartSec=5
 Nice=10

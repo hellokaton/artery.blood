@@ -1,0 +1,268 @@
+namespace bloodflow.state
+
+pub struct AlertConfig {
+    pub quota_bytes: u64 = 0,
+    pub webhook_url: str = "",
+    pub bark_key: str = "",
+    pub retry_ms: u64 = 60_000,
+}
+
+pub struct PollConfig {
+    pub interval_ms: u64 = 1000,
+    pub save_every_ms: u64 = 2000,
+    pub print_every: u64 = 60,
+    pub max_ticks: u64 = 0,
+    pub keep_days: u64 = 90,
+    pub alerts: AlertConfig = AlertConfig {},
+}
+
+pub fn PollConfig.detached(c: PollConfig) -> PollConfig {
+    PollConfig {
+        interval_ms: c.interval_ms,
+        save_every_ms: c.save_every_ms,
+        print_every: c.print_every,
+        max_ticks: c.max_ticks,
+        keep_days: c.keep_days,
+        alerts: AlertConfig {
+            quota_bytes: c.alerts.quota_bytes,
+            webhook_url: c.alerts.webhook_url.clone(),
+            bark_key: c.alerts.bark_key.clone(),
+            retry_ms: c.alerts.retry_ms,
+        },
+    }
+}
+
+@derive(std.Json)
+pub struct HostRow {
+    pub host: str,
+    pub up: u64,
+    pub down: u64,
+    pub total: u64,
+}
+
+@derive(std.Json)
+pub struct ControllerView {
+    pub name: str,
+    pub api: str,
+    pub up: u64,
+    pub down: u64,
+    pub total: u64,
+    pub active: u64,
+    pub seeded: bool,
+    pub error: str,
+    pub load_ok: bool,
+    pub last_poll_ms: u64,
+    pub rows: u64,
+    pub hosts: Vec<HostRow>,
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub day: str,
+    pub today_day: u64,
+    pub up: u64,
+    pub down: u64,
+    pub total: u64,
+    pub controllers: Vec<ControllerView>,
+    pub hosts: Vec<HostRow>,
+}
+
+@derive(std.Json)
+pub struct Health {
+    pub ok: bool,
+    pub controllers: u64,
+    pub degraded: u64,
+    pub today_day: u64,
+    pub today_up: u64,
+    pub today_down: u64,
+    pub active_connections: u64,
+}
+
+/// One controller slot. The engine is owned here; only the poller task mutates
+/// a Store, everyone else reads it under its mutex.
+pub struct Slot {
+    pub ctrl: bloodflow.model.Controller,
+    pub engine: bloodflow.engine.Engine,
+    pub load_ok: bool = true,
+    pub load_error: str = "",
+    pub last_error: str = "",
+    pub last_poll_ok: bool = false,
+    pub last_poll_ms: u64 = 0,
+    pub notified_day: u64 = 0,
+    pub last_attempt_ms: u64 = 0,
+    pub recovered: bool = false,
+}
+
+pub struct Store {
+    pub slots: Vec<Slot>,
+    pub started_ms: u64 = 0,
+    pub cfg: PollConfig = PollConfig {},
+}
+
+pub struct ApplyResult {
+    pub added: u64 = 0,
+    pub today_up: u64 = 0,
+    pub today_down: u64 = 0,
+    pub today_total: u64 = 0,
+    pub active: u64 = 0,
+}
+
+pub struct AlertDecision {
+    pub should_fire: bool = false,
+    pub today_up: u64 = 0,
+    pub today_down: u64 = 0,
+    pub today_total: u64 = 0,
+}
+
+pub fn Store.load(controllers: Vec<bloodflow.model.Controller>, move cfg: PollConfig, started_ms: u64) -> Store needs { std.sys.Fs } {
+    let slots: Vec<Slot> = []
+    for c in controllers {
+        let lr = bloodflow.storage.load_engine(c.db)
+        let nd = bloodflow.storage.load_alert_day(c.db)
+        slots.push(Slot {
+            ctrl: bloodflow.model.Controller { name: c.name.clone(), api: c.api.clone(), db: c.db.clone() },
+            engine: lr.engine,
+            load_ok: lr.ok,
+            load_error: lr.error,
+            last_error: if lr.ok { "" } else { lr.error.clone() },
+            notified_day: nd,
+            recovered: lr.recovered,
+        })
+    }
+    Store { slots, started_ms, cfg }
+}
+
+pub fn Store.apply_sample(mut s: Store, idx: u64, resp: bloodflow.model.ConnectionsResponse, day: u64, now_ms: u64) -> ApplyResult {
+    if idx >= s.slots.len() { return ApplyResult {} }
+    let added = s.slots[idx].engine.apply_sample(resp, day)
+    let sum = s.slots[idx].engine.summary(.Some(day))
+    s.slots[idx].last_poll_ok = true
+    s.slots[idx].last_poll_ms = now_ms
+    s.slots[idx].last_error = ""
+    ApplyResult {
+        added,
+        today_up: sum.up,
+        today_down: sum.down,
+        today_total: sum.up + sum.down,
+        active: s.slots[idx].engine.active_count(),
+    }
+}
+
+pub fn Store.mark_poll_error(mut s: Store, idx: u64, msg: str, now_ms: u64) {
+    if idx >= s.slots.len() { return }
+    s.slots[idx].last_poll_ok = false
+    s.slots[idx].last_poll_ms = now_ms
+    if s.slots[idx].load_ok {
+        s.slots[idx].last_error = msg.clone()
+    }
+}
+
+pub fn Store.alert_check(mut s: Store, idx: u64, today: u64, now_ms: u64, quota: u64, retry_ms: u64) -> AlertDecision {
+    if idx >= s.slots.len() || quota == 0 || !s.slots[idx].load_ok { return AlertDecision {} }
+    let sum = s.slots[idx].engine.summary(.Some(today))
+    let total = sum.up + sum.down
+    if total < quota || s.slots[idx].notified_day == today { return AlertDecision {} }
+    let last = s.slots[idx].last_attempt_ms
+    if last > 0 && now_ms < last + retry_ms { return AlertDecision {} }
+    s.slots[idx].last_attempt_ms = now_ms
+    AlertDecision { should_fire: true, today_up: sum.up, today_down: sum.down, today_total: total }
+}
+
+pub fn Store.mark_alerted(mut s: Store, idx: u64, today: u64) {
+    if idx >= s.slots.len() { return }
+    s.slots[idx].notified_day = today
+}
+
+/// Drop rows older than the retention window (keep_days includes today).
+pub fn Store.prune(mut s: Store, today: u64, keep_days: u64) -> u64 {
+    if keep_days == 0 { return 0 }
+    let before = if today + 1 > keep_days { today + 1 - keep_days } else { 0 }
+    if before == 0 { return 0 }
+    let removed: u64 = 0
+    for i in 0..s.slots.len() {
+        removed += s.slots[i].engine.prune_before(before)
+    }
+    removed
+}
+
+fn rows_of(e: bloodflow.engine.Engine, day: Option<u64>, limit: u64) -> Vec<HostRow> {
+    let out: Vec<HostRow> = []
+    for h in e.top_hosts(day, limit) {
+        out.push(HostRow { host: h.host.clone(), up: h.up, down: h.down, total: h.up + h.down })
+    }
+    out
+}
+
+pub fn Store.report(s: Store, day: Option<u64>, top: u64, today: u64) -> Report {
+    let views: Vec<ControllerView> = []
+    let combined = Map.new<str, bloodflow.engine.Totals>()
+    let total_up: u64 = 0
+    let total_down: u64 = 0
+    for slot in s.slots {
+        let e = slot.engine
+        let sum = e.summary(day)
+        let all_hosts = rows_of(e, day, 1000)
+        for h in all_hosts {
+            let prev = combined.lookup(h.host) ?? bloodflow.engine.Totals {}
+            combined.insert(h.host.clone(), bloodflow.engine.Totals { up: prev.up + h.up, down: prev.down + h.down })
+        }
+        let hosts = if all_hosts.len() > top { all_hosts.slice(0, top) } else { all_hosts }
+        total_up += sum.up
+        total_down += sum.down
+        views.push(ControllerView {
+            name: slot.ctrl.name.clone(),
+            api: slot.ctrl.api.clone(),
+            up: sum.up,
+            down: sum.down,
+            total: sum.up + sum.down,
+            active: e.active_count(),
+            seeded: e.seeded(),
+            error: slot.last_error.clone(),
+            load_ok: slot.load_ok,
+            last_poll_ms: slot.last_poll_ms,
+            rows: e.rows_count(),
+            hosts,
+        })
+    }
+    let hosts: Vec<HostRow> = []
+    combined.for_each({ host, tot =>
+        hosts.push(HostRow { host: host.clone(), up: tot.up, down: tot.down, total: tot.up + tot.down })
+    })
+    hosts.sort_by({ (a: HostRow, b: HostRow) -> std.Ordering =>
+        if a.total > b.total { .Less } else if a.total < b.total { .Greater } else { .Equal }
+    })
+    let limited = if hosts.len() > top { hosts.slice(0, top) } else { hosts }
+    let day_label = if day is .Some(d) { "$d" } else { "all" }
+    Report {
+        day: day_label,
+        today_day: today,
+        up: total_up,
+        down: total_down,
+        total: total_up + total_down,
+        controllers: views,
+        hosts: limited,
+    }
+}
+
+pub fn Store.health(s: Store, today: u64) -> Health {
+    let up: u64 = 0
+    let down: u64 = 0
+    let active: u64 = 0
+    let degraded: u64 = 0
+    for slot in s.slots {
+        let sum = slot.engine.summary(.Some(today))
+        up += sum.up
+        down += sum.down
+        active += slot.engine.active_count()
+        if !slot.load_ok || !slot.last_poll_ok { degraded += 1 }
+    }
+    Health {
+        ok: degraded == 0,
+        controllers: s.slots.len(),
+        degraded,
+        today_day: today,
+        today_up: up,
+        today_down: down,
+        active_connections: active,
+    }
+}

@@ -1,36 +1,56 @@
 # Architecture
 
-bloodflow is a small, dependency-free traffic accounting daemon for mihomo
-(Clash Meta). It has no packet capture, no root requirement, and no database
-server: it polls mihomo's external controller and records only byte *deltas*.
+bloodflow is a single-binary traffic accounting daemon for mihomo (Clash Meta).
+It polls the external controller and records byte *deltas* per
+`day × host × chain × process × rule`. No packet capture, no root, no database
+server, no runtime.
 
 ```
-mihomo /connections ──HTTP──▶ poller ──▶ Engine.apply_sample ──▶ atomic TSV snapshot
-   (1..N controllers)                        │                         │
-                                             │                         ├─▶ CLI report
-                                             ├─▶ quota edge alert ──▶ webhook / Bark
-                                             └─▶ HTTP API + dashboard (serve)
+                ┌──────────────────────────── one process ───────────────────────────┐
+mihomo (/connections) ◀──HTTP── poller task ──▶ Shared<Mutex<Store>> ──▶ API adapter ──▶ /, /api/*
+   (1..N controllers)              │                    │
+                                   │                    └─ Engine (pure accounting, in memory)
+                                   ▼
+                    atomic snapshots + .bak + .lock + .alert files
 ```
 
-## Correctness model
+## Layers (each with one responsibility)
 
-- `Engine.apply_sample(resp, day)` keeps the previous `upload`/`download` counter
-  for every active connection id.
-- Each poll adds only `new - old`; a connection that disappears is simply removed.
-- The first sample is a **baseline** and counts zero, so restarting bloodflow does
-  not re-bill bytes already served by long-lived connections.
-- A connection first seen after the baseline counts its full counters (it started
-  after the baseline in normal operation).
-- Attribution key: `day|host|chain|process|rule`. `host` falls back to
-  `destinationIP`; `chain[0]` is the selected strategy group.
-- Days use UTC+8 (Beijing time), so daily rollover matches China users.
+| File | Role | I/O? |
+|---|---|---|
+| `model.blood` | mihomo `/connections` JSON structs + decode | no |
+| `engine.blood` | Pure delta engine: apply sample, attribute, top hosts, summary, prune, strict encode/decode | no |
+| `storage.blood` | Snapshot load policy (primary → `.bak` → fail closed), atomic write with backup, lock file, alert-day file | Fs |
+| `state.blood` | `Store`: owns all controller `Slot`s (engines, poll health, alert state, config); applies samples, builds `Report`/`Health`, retention | no |
+| `poller.blood` | Background poll loop: fetch → lock store → apply → unlock → encode/save outside lock; quota alert edge with retry + persisted day | HTTP, Fs, Clock |
+| `api.blood` | HTTP adapter over `Shared<Mutex<Store>>`, token auth, embedded dashboard | Clock only |
+| `main.blood` | Composition root: CLI parsing, locks, store creation, `watch` / `serve` / `report` | all |
 
-## Why Blood
+## Why this shape
 
-- Native single binary: no runtime, no Python/Node/Go toolchain on the host.
-- Value types and explicit ownership keep the hot sample loop allocation-light.
-- Built-in `@derive(std.Json)` decodes mihomo's payload directly into typed structs.
-- The binary is under 1 MB in release mode.
+- **Single writer, shared read model.** The poller task is the only mutator of
+  `Store`. HTTP handlers never touch disk and never aggregate controller files:
+  they lock the in-memory store, build a report, unlock.
+- **HTTP reactor never blocks on polling.** `serve` runs the poller in a scoped
+  background task (`std.tasks` + `Shared<Mutex<Store>>`); a slow mihomo
+  controller or slow webhook cannot stall dashboard/API requests.
+- **Dirty-state accounting stays correct across restarts.** Active connection
+  markers (`A` rows) and the baseline flag (`S` row) are snapshot state, so a
+  restart or an in-memory tick both continue from exact per-connection counters.
+- **Fail closed on unreadable history.** `Engine.load` is strict (any malformed
+  line fails). `storage.load_engine` falls back to `.bak`; if neither decodes,
+  the slot is marked degraded and the poller **refuses to overwrite** it.
+  Saves rotate a decodable previous snapshot into `.bak` before atomic replace.
+- **Persistence cadence decoupled from tick rate.** Ticks update memory at
+  `--interval-ms`; snapshots are written at `--save-every-ms` (default 2 s) and
+  on the final tick of a bounded run. One process per database via advisory
+  `flock` on `<db>.lock`.
+- **Bounded history.** `--keep-days N` (default 90) prunes rows older than the
+  retention window once per civil day.
+- **Reliable alerts.** Quota crossing fires when `today_total >= quota` and the
+  controller/day has not been notified; notified day is persisted in
+  `<db>.alert`, so restarts do not duplicate and already-over-quota restarts
+  still notify once. Failed delivery retries after 60 s.
 
 ## Data file
 
@@ -40,36 +60,33 @@ mihomo /connections ──HTTP──▶ poller ──▶ Engine.apply_sample ─
 V<TAB>2
 S<TAB>1                      # baseline has been observed
 A<TAB>id<TAB>up<TAB>down    # active connection marker
-A<TAB>id<TAB>up<TAB>down
 day|host|chain|process|rule<TAB>up_bytes<TAB>down_bytes
 ```
 
-Active markers make every `serve` tick and every restart continue from exact
-per-connection counters. v0.1 files (row lines only) still load and start
-unseeded. Fields in the row key are sanitized (`TAB`, newline, `|` -> space).
+Companion files: `<db>.bak` (last decodable snapshot), `<db>.lock` (process
+lock), `<db>.alert` (last alerted UTC+8 day). v0.1 row-only files still load.
+Row key fields are sanitized (`TAB`, newline, `|` → space).
 
-## v0.2 components
+## Operations
 
-- `api.blood` — embedded `http.App` routes: `/`, `/api/health`, `/api/report`;
-  single-page dashboard (no CDN/build step); aggregates multiple controllers.
-- `serve` command — binds an HTTP listener and polls controllers on the same
-  reactor tick (`http.serve_with` + `tick_ms`), so one process does both.
-- Multi-controller — repeated `--controller name=url`, persisted per controller
-  in `BASE.<name>.tsv`; `watch` also accepts the same flag.
-- Quota alerts — `--quota SIZE` edge-triggers when today's total crosses the
-  threshold; POST JSON to `--webhook URL` and/or Bark (`--bark-key`).
-- HTTPS — outbound client uses `tls.Unaudited` with system roots, so HTTPS
-  controllers, webhooks and Bark work without extra setup.
-- `--ticks N` — finite run useful for cron-style sampling and benchmarks.
-- `bench/` — synthetic controller + Python reference poller + comparison script.
+- `--token TOKEN` (or `BLOODFLOW_TOKEN`) requires `X-Bloodflow-Token` or
+  `Authorization: Bearer` on `/api/*`; `/` serves only the static dashboard
+  shell. Bind loopback by default; use `--listen 0.0.0.0:8787` plus `--token`
+  behind a TLS reverse proxy for remote access.
+- `GET /api/health` → `{ ok, controllers, degraded, today_up/down, active_connections }`
+- `GET /api/report?day=today|all|<day>&top=N` → combined + per-controller hosts,
+  with `load_ok`, `error`, `last_poll_ms`, `rows` per controller.
 
-## Known limits / next
+## Known limits (honest)
 
-- Storage is still a TSV snapshot (no SQLite/WAL yet); long-lived history grows
-  with unique `day|host|chain|process|rule` keys and the whole file is rewritten
-  per tick. SQLite or rolling hourly buckets are the next storage step.
-- Unix-socket controllers (macOS Sparkle `/tmp/sparkle-mihomo-api.sock`) need a
-  TCP bridge such as `socat` for now.
-- Dashboard auth: binds loopback by default; `--listen 0.0.0.0:8787` exposes
-  it without authentication, so put it behind a reverse proxy with auth.
-- No per-host alert rules yet; quota alerts are per controller per day.
+- Storage is still a snapshot file, not SQLite/WAL: each save rewrites the full
+  remaining history, and a crash can lose up to `--save-every-ms`.
+- Controller fetches are sequential inside the poller task (each with a 3 s
+  timeout); one slow controller delays the others but not HTTP responses.
+- Unix-socket controllers (macOS Sparkle) still need a TCP bridge such as
+  `socat`.
+- TLS client uses Blood's `tls.Unaudited` implementation (works with system
+  roots, not independently audited).
+- Outbound quota alerts are per controller per day; no per-host rules and no
+  dead-letter queue (failed deliveries retry while the process is running).
+- Graceful SIGTERM drain is not wired yet; final seconds may be lost on kill.

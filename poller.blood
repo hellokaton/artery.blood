@@ -1,0 +1,161 @@
+namespace bloodflow.poller
+
+pub fn today_day() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns + 8i64 * 3_600_000_000_000i64
+    (ns / 86_400_000_000_000i64).to_u64()
+}
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+pub fn fmt_bytes(n: u64) -> str {
+    if n >= 1_073_741_824 { "${n / 1_073_741_824}.${((n % 1_073_741_824) * 10 / 1_073_741_824)} GiB" }
+    else if n >= 1_048_576 { "${n / 1_048_576}.${((n % 1_048_576) * 10 / 1_048_576)} MiB" }
+    else if n >= 1024 { "${n / 1024}.${((n % 1024) * 10 / 1024)} KiB" }
+    else { "$n B" }
+}
+
+fn fetch_connections(api: str) -> bloodflow.model.ConnectionsResponse needs { http.Client } fails { http.ClientError, std.json.Bad } {
+    let req = http.ClientRequest.get("$api/connections")
+        .with_timeout(http.ClientTimeout { total_ms: 3000 })
+        .with_max_response_bytes(4 * 1024 * 1024)
+    let resp = http.Client.execute(req)?.filter_status_ok()?
+    let text = resp.text()?
+    bloodflow.model.decode_response(text)?
+}
+
+fn json_escape(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch == '\\' { out.push("\\\\") }
+        else if ch == '"' { out.push("\\\"") }
+        else if ch == '\n' { out.push("\\n") }
+        else if ch == '\r' { out.push("\\r") }
+        else if ch == '\t' { out.push("\\t") }
+        else { out.push(s[i..i + 1]) }
+    }
+    out
+}
+
+fn post_json(url: str, body: str) -> bool needs { http.Client } {
+    let req = http.ClientRequest.post(url)
+        .with_timeout(http.ClientTimeout { total_ms: 4000 })
+        .with_max_response_bytes(64 * 1024)
+        .with_json_body(body)
+    let resp = http.Client.execute(req) catch { _ => return false }
+    resp.status >= 200 && resp.status < 300
+}
+
+fn fire_alert(name: str, up: u64, down: u64, total: u64, alerts: bloodflow.state.AlertConfig) -> bool needs { http.Client, std.sys.Stdio } {
+    let msg = "controller $name used ${fmt_bytes(total)} today (up ${fmt_bytes(up)}, down ${fmt_bytes(down)}), quota ${fmt_bytes(alerts.quota_bytes)}"
+    let delivered = false
+    if !alerts.webhook_url.is_empty() {
+        let body = "{\"event\":\"quota_exceeded\",\"controller\":\"${json_escape(name)}\",\"up\":$up,\"down\":$down,\"total\":$total,\"quota\":${alerts.quota_bytes},\"message\":\"${json_escape(msg)}\"}"
+        if post_json(alerts.webhook_url, body) {
+            std.sys.Stdio.eprintln("alert: webhook delivered ($msg)")
+            delivered = true
+        } else {
+            std.sys.Stdio.eprintln("alert: webhook failed ($msg)")
+        }
+    }
+    if !alerts.bark_key.is_empty() {
+        let body = "{\"device_key\":\"${json_escape(alerts.bark_key)}\",\"title\":\"bloodflow quota\",\"body\":\"${json_escape(msg)}\",\"group\":\"bloodflow\"}"
+        if post_json("https://api.day.app/push", body) {
+            std.sys.Stdio.eprintln("alert: bark delivered ($msg)")
+            delivered = true
+        } else {
+            std.sys.Stdio.eprintln("alert: bark failed ($msg)")
+        }
+    }
+    delivered
+}
+
+/// Background (or watch) poll loop. All network and file I/O happen here,
+/// outside the HTTP reactor; the shared Store is locked only for in-memory
+/// updates and encoding snapshots.
+pub fn run(move store: std.sync.Shared<std.sync.Mutex<bloodflow.state.Store>>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+    // Take one owning copy of the controller list and config; the store holds
+    // the live engines and is locked only for short in-memory updates.
+    let (cfg, controllers): (bloodflow.state.PollConfig, Vec<bloodflow.model.Controller>) = std.sync.Shared.with_mutex<bloodflow.state.Store, (bloodflow.state.PollConfig, Vec<bloodflow.model.Controller>)>(store, |mut st: bloodflow.state.Store| -> (bloodflow.state.PollConfig, Vec<bloodflow.model.Controller>) {
+        let cs: Vec<bloodflow.model.Controller> = []
+        for slot in st.slots {
+            cs.push(bloodflow.model.Controller { name: slot.ctrl.name.clone(), api: slot.ctrl.api.clone(), db: slot.ctrl.db.clone() })
+        }
+        (bloodflow.state.PollConfig.detached(st.cfg), cs)
+    })
+    let ticks: u64 = 0
+    let last_save: Vec<u64> = Vec.filled<u64>(controllers.len(), 0u64)
+    let last_prune_day: u64 = 0
+    loop {
+        if cfg.max_ticks > 0 && ticks >= cfg.max_ticks { break }
+        let day = today_day()
+        let now = now_ms()
+        let last_tick = cfg.max_ticks > 0 && ticks + 1 >= cfg.max_ticks
+
+        // Retention runs at most once per civil day, and forces a save when it prunes.
+        let pruned: u64 = 0
+        if day != last_prune_day && cfg.keep_days > 0 {
+            pruned = std.sync.Shared.with_mutex<bloodflow.state.Store, u64>(store, |mut st: bloodflow.state.Store| -> u64 {
+                st.prune(day, cfg.keep_days)
+            })
+            last_prune_day = day
+        }
+
+        let healthy: u64 = 0
+        for i in 0..controllers.len() {
+            // Fail closed: a slot whose snapshot could not be read is shown as
+            // degraded and never overwritten.
+            let load_ok = std.sync.Shared.with_mutex<bloodflow.state.Store, bool>(store, |mut st: bloodflow.state.Store| -> bool {
+                if i >= st.slots.len() { return false }
+                st.slots[i].load_ok
+            })
+            if !load_ok { continue }
+            let resp: Option<bloodflow.model.ConnectionsResponse> = try { .Some(fetch_connections(controllers[i].api)?) } catch { _ => .None }
+            if resp is .None {
+                std.sync.Shared.with_mutex<bloodflow.state.Store, ()>(store, |mut st: bloodflow.state.Store| {
+                    st.mark_poll_error(i, "fetch failed", now)
+                })
+                continue
+            }
+            let save_due = last_tick || last_save[i] == 0 || now >= last_save[i] + cfg.save_every_ms || pruned > 0
+            let (text, decision): (str, bloodflow.state.AlertDecision) = std.sync.Shared.with_mutex<bloodflow.state.Store, (str, bloodflow.state.AlertDecision)>(store, |mut st: bloodflow.state.Store| -> (str, bloodflow.state.AlertDecision) {
+                if resp is .Some(r) {
+                    let _ = st.apply_sample(i, r, day, now)
+                }
+                let dec = st.alert_check(i, day, now, cfg.alerts.quota_bytes, cfg.alerts.retry_ms)
+                let encoded = if save_due && i < st.slots.len() { st.slots[i].engine.encode() } else { "" }
+                (encoded, dec)
+            })
+            if decision.should_fire {
+                if fire_alert(controllers[i].name, decision.today_up, decision.today_down, decision.today_total, cfg.alerts) {
+                    std.sync.Shared.with_mutex<bloodflow.state.Store, ()>(store, |mut st: bloodflow.state.Store| {
+                        st.mark_alerted(i, day)
+                    })
+                    bloodflow.storage.save_alert_day(controllers[i].db, day)
+                }
+            }
+            // Scan again to keep total count including failed slots for printing.
+            let ok_now = std.sync.Shared.with_mutex<bloodflow.state.Store, bool>(store, |mut st: bloodflow.state.Store| -> bool {
+                if i >= st.slots.len() { return false }
+                st.slots[i].last_poll_ok
+            })
+            if ok_now { healthy += 1 }
+            if text.len() > 0 {
+                bloodflow.storage.write_snapshot(controllers[i].db, text) catch { _ => {} }
+                last_save[i] = now
+            }
+        }
+        ticks += 1
+        if ticks == 1 || (ticks - 1) % cfg.print_every == 0 || last_tick {
+            let (up, down, active): (u64, u64, u64) = std.sync.Shared.with_mutex<bloodflow.state.Store, (u64, u64, u64)>(store, |mut st: bloodflow.state.Store| -> (u64, u64, u64) {
+                let h = st.health(day)
+                (h.today_up, h.today_down, h.active_connections)
+            })
+            std.sys.Stdio.write_out("[tick $ticks] controllers $healthy/${controllers.len()}, active $active; today: up ${fmt_bytes(up)}, down ${fmt_bytes(down)}, total ${fmt_bytes(up + down)}\n") catch { _ => {} }
+        }
+        if !last_tick && cfg.interval_ms > 0 {
+            std.sys.Clock.sleep(std.time.Duration { ns: (cfg.interval_ms.to_i64() * 1_000_000i64) })
+        }
+    }
+    std.sync.Shared.release_mutex<bloodflow.state.Store>(move store)
+}
