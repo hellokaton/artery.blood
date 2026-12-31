@@ -1,0 +1,36 @@
+# Changelog
+
+## v0.3.0 — 2026-12-31
+
+### Architecture
+- Split the binary into single-responsibility layers: pure `engine`, `state.Store`, `storage` policy, background `poller`, HTTP `api` adapter, and composition-root `main`.
+- Single-writer shared state: the poller task is the only mutator of `Shared<Mutex<Store>>`; HTTP handlers read the in-memory store with no disk I/O.
+- Polling runs in a scoped background task for `serve`, so slow controllers or alert endpoints cannot block the HTTP reactor.
+- Ticks update memory; snapshots persist on a separate cadence (`--save-every-ms`, default 2000 ms) and on the final tick of bounded runs.
+
+### Correctness and safety
+- Strict snapshot decoding: malformed content fails instead of producing an empty engine.
+- Fail-closed load policy: primary → `.bak` recovery → degraded slot that is never overwritten.
+- Atomic snapshots rotate only a decodable previous file into `.bak` before replace.
+- Advisory `flock` per database (`<db>.lock`); a second writer exits.
+- Daily retention pruning (`--keep-days`, default 90).
+- Token auth for `/api/*` (`--token` / `BLOODFLOW_TOKEN`); dashboard prompts on 401 and displays controller errors.
+- Quota alerts now deduplicate per controller per day across restarts (`<db>.alert`) and retry failed delivery after 60 s.
+
+### Added
+- Prebuilt release binaries (macOS ARM64/x64, Linux ARM64/x64), `SHA256SUMS`, GitHub Release workflow, and one-line `install.sh`.
+- Embedded dashboard + API: `GET /`, `GET /api/health`, `GET /api/report?day=today|all|<day>&top=N`.
+- Multi-controller polling with per-controller snapshots and combined report.
+- `serve` command, `--token`, `--save-every-ms`, `--keep-days`, `--ticks N`.
+- Benchmark suite (`bench/bench.py`, synthetic controller, Python reference poller).
+- CI workflow, `CONTRIBUTING.md`, `SECURITY.md`, Chinese README.
+
+## v0.2.0 — 2026-12-31
+- Embedded HTTP API + dashboard, multi-controller CLI flags, quota webhook/Bark alerts, benchmark suite.
+- Active connection markers persisted in the snapshot so restarts and ticks resume exact deltas.
+- Outbound HTTPS via `tls.Unaudited` with system roots.
+
+## v0.1.0 — 2026-12-31
+- Initial delta-safe mihomo `/connections` engine in Blood.
+- `watch` and `report` CLI, atomic TSV snapshots, UTC+8 day boundaries.
+- MIT license, systemd unit example.

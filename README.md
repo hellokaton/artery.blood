@@ -1,71 +1,97 @@
+<div align="center">
+
 # bloodflow
 
-**Per-domain Mihomo traffic accounting in a single tiny binary — written in [Blood](https://github.com/anomalyco/blood).**
+**Per-domain Mihomo (Clash Meta) traffic accounting in a single ~2 MB binary — written in [Blood](https://github.com/anomalyco/blood).**
 
-bloodflow answers the question proxy providers never answer: *which domain used
-the traffic today?* It polls mihomo's `/connections` endpoint, records byte
-deltas per **host × chain × process × rule × day**, embeds a JSON API and a
-single-page dashboard, aggregates multiple controllers, and sends quota alerts
-to webhooks or Bark. No packet capture, no root, no Prometheus stack, no runtime
-dependencies.
+[![CI](https://github.com/hellokaton/bloodflow/actions/workflows/ci.yml/badge.svg)](https://github.com/hellokaton/bloodflow/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Blood 0.0.28+](https://img.shields.io/badge/Blood-0.0.28%2B-purple.svg)](https://github.com/anomalyco/blood)
+[![Single binary](https://img.shields.io/badge/binary-~1.9%20MB-success.svg)](#benchmark)
+[![Release](https://img.shields.io/github/v/release/hellokaton/bloodflow)](https://github.com/hellokaton/bloodflow/releases)
 
-> Status: v0.3 alpha, built as a layered single-writer system: pure engine →
-> state store → background poller → HTTP adapter (see
-> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+English · [简体中文](README.zh-CN.md)
 
-## Why it is different
+</div>
 
-|  | bloodflow | Typical poller |
-|---|---|---|
-| Language / binary | Blood, native, ~1.9 MB | Python/Node/Go + runtime |
-| Sampling | 1 s (configurable to 100 ms) | 30 s – 5 min |
-| Delta safety | Baseline + persisted active markers; restart/ticks continue exact deltas | Often re-counts on restart |
-| Attribution | host, chain, process, rule, day | usually host only |
-| Storage | atomic TSV snapshot + `.bak` + fail-closed recovery | SQLite + Docker + Prometheus |
-| Dashboard | embedded single-page UI + JSON API, in-memory read model | separate container |
-| Multi-controller | yes, one process, per-controller snapshots + combined view | usually one instance each |
-| Quota alerts | webhook JSON + Bark, dedup persisted across restarts | external rules |
-| Resource use | measured ~6.9 MB RSS at 2000 connections / 300 ticks | container stack |
+---
 
-## Build & run
+`bloodflow` answers the question your proxy provider never answers: **which domain used the traffic today?**
+
+It polls mihomo's `/connections` endpoint, records byte deltas per `day × host × chain × process × rule`, embeds a JSON API and single-page dashboard, aggregates multiple controllers, and alerts you when a daily quota is crossed — with no packet capture, no root, no Prometheus stack, and no runtime dependencies.
+
+```text
+bloodflow (day 20818): up 248 B, down 881 B, total 1.1 KiB
+HOST                         UP        DOWN      TOTAL
+msg-frontier.feishu.cn       53 B      524 B     577 B
+play.googleapis.com          39 B      279 B     318 B
+```
+
+## Highlights
+
+- **Accurate delta accounting.** The first sample is a baseline; persisted active-connection markers keep every tick and every restart counting only real growth. No restart spikes, no re-billed bytes.
+- **Rich attribution.** Every byte is attributed to host, selected chain, process, rule and UTC+8 day — not just a total counter.
+- **Embedded dashboard + JSON API.** One process polls and serves; the read path is an in-memory shared store, never disk I/O.
+- **Multi-controller in one process.** Poll local mihomo and remote servers side by side; snapshots stay separate, the dashboard aggregates them.
+- **Quota alerts that survive restarts.** Edge-triggered webhook JSON and Bark push, deduplicated per controller per day, with retry on failed delivery.
+- **Fail-closed storage.** Strict decoding, atomic snapshots, automatic `.bak` recovery, advisory process lock, and a hard refusal to overwrite history it cannot read.
+- **Tiny footprint.** Native single binary, zero runtime; measured **~6.9 MB RSS** at 2,000 connections.
+
+## Install
+
+### Prebuilt binaries (recommended)
+
+Download the binary for your platform from [GitHub Releases](https://github.com/hellokaton/bloodflow/releases) — macOS ARM64/x64 and Linux ARM64/x64 — or install the latest release with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hellokaton/bloodflow/main/install.sh | sh
+```
+
+`install.sh` installs to `~/.local/bin/bloodflow`, verifies the release SHA-256 checksum, and honours `BLOODFLOW_VERSION=v0.3.0` and `BLOODFLOW_INSTALL_DIR=/usr/local/bin`.
+
+### Build from source
 
 Requires [Blood](https://github.com/anomalyco/blood) 0.0.28+.
 
 ```sh
+git clone https://github.com/hellokaton/bloodflow.git
+cd bloodflow
 blood pkg fetch
 blood test
 blood build --release bloodflow.main -o bloodflow
 ```
 
-Poll a mihomo controller (Sparkle on macOS exposes a Unix socket at
-`/tmp/sparkle-mihomo-api.sock`; bridge it with `socat` for local use):
+Point it at mihomo's external controller (`127.0.0.1:9090`):
 
 ```sh
+# Terminal 1 — poller + dashboard + API
+./bloodflow serve --api http://127.0.0.1:9090 --db usage.tsv --listen 127.0.0.1:8787
+
+# Terminal 2 — or just poll and print a summary line
 ./bloodflow watch --api http://127.0.0.1:9090 --db usage.tsv --interval-ms 1000
 ```
 
-Run the poller + API + dashboard in one process:
+Open <http://127.0.0.1:8787> for the dashboard, or query the API:
 
 ```sh
-./bloodflow serve --api http://127.0.0.1:9090 --db usage.tsv --listen 127.0.0.1:8787
-# open http://127.0.0.1:8787
+curl http://127.0.0.1:8787/api/health
+curl 'http://127.0.0.1:8787/api/report?day=today&top=20'
 ```
 
-For remote exposure, enable token auth (loopback remains the default bind):
+> **macOS / Sparkle:** Sparkle's mihomo controller listens on a Unix socket (`/tmp/sparkle-mihomo-api.sock`). Bridge it to TCP with `socat TCP-LISTEN:9090,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/tmp/sparkle-mihomo-api.sock`, then use `--api http://127.0.0.1:9090`.
 
-```sh
-./bloodflow serve --api http://127.0.0.1:9090 --db usage.tsv \
-  --listen 0.0.0.0:8787 --token "$BLOODFLOW_TOKEN"
-# BLOODFLOW_TOKEN env var is used when --token is omitted
+## Usage
+
+```text
+bloodflow watch  --api URL --db FILE [--interval-ms 1000] [--print-every 60] [--ticks N]
+bloodflow watch  --controller NAME=URL [--controller NAME=URL ...] --db BASE.tsv
+bloodflow serve  [--listen 127.0.0.1:8787] [--token TOKEN] [--api URL --db FILE | --controller ...]
+bloodflow report --db FILE [--top 20] [--today | --day DAY]
 ```
 
-Endpoints:
+### Multi-controller
 
-- `GET /` — dashboard (auto-refresh 5 s, token prompt on 401, no CDN/build step)
-- `GET /api/health` — `ok`, `controllers`, `degraded`, today's totals, active connections
-- `GET /api/report?day=today|all|<day>&top=50` — per-controller + combined top hosts
-
-Multi-controller (each controller persists to `BASE.<name>.tsv`; API/dashboard aggregate):
+Each controller gets its own snapshot (`BASE.<name>.tsv`); the dashboard and API combine their views:
 
 ```sh
 ./bloodflow serve \
@@ -74,41 +100,139 @@ Multi-controller (each controller persists to `BASE.<name>.tsv`; API/dashboard a
   --db usage.tsv --listen 127.0.0.1:8787
 ```
 
-Daily quota alert (fires once per controller per day; retries failed delivery after 60 s):
+### Daily quota alerts
+
+Fires when a controller's UTC+8 daily total reaches `--quota`; delivered once per controller per day (state persisted in `<db>.alert`), failed webhooks retry every 60 s:
 
 ```sh
 ./bloodflow watch --api http://127.0.0.1:9090 --db usage.tsv \
-  --quota 10GiB --webhook https://example.com/hook --bark-key YOUR_KEY
+  --quota 10GiB \
+  --webhook https://example.com/hooks/bloodflow \
+  --bark-key YOUR_BARK_KEY
 ```
 
-Webhook payload:
+<details>
+<summary><b>Webhook payload</b></summary>
 
 ```json
-{"event":"quota_exceeded","controller":"default","up":0,"down":0,"total":10737418240,"quota":10737418240,"message":"..."}
+{
+  "event": "quota_exceeded",
+  "controller": "default",
+  "up": 0,
+  "down": 10737418240,
+  "total": 10737418240,
+  "quota": 10737418240,
+  "message": "controller default used 10.0 GiB today (up 0 B, down 10.0 GiB), quota 10.0 GiB"
+}
 ```
 
-Report from the snapshot:
+Bark sends `POST https://api.day.app/push` with `device_key`, `title`, `body`, `group`.
+</details>
+
+### Securing the dashboard
+
+The server binds loopback by default. Before exposing it beyond loopback, set a token:
 
 ```sh
-./bloodflow report --db usage.tsv --today --top 20
+export BLOODFLOW_TOKEN="$(openssl rand -hex 24)"
+./bloodflow serve --api http://127.0.0.1:9090 --db usage.tsv \
+  --listen 0.0.0.0:8787 --token "$BLOODFLOW_TOKEN"
 ```
 
-### Tuning & safety flags
+`/api/*` then requires `X-Bloodflow-Token: <token>` or `Authorization: Bearer <token>`; the dashboard prompts for it on first 401. `/` only serves the static HTML shell. Put it behind a TLS reverse proxy for remote access — and consider using a controller secret (`secret:` in mihomo) rather than exposing port 9090.
 
-- `--save-every-ms 2000` — snapshot cadence (ticks stay in memory at `--interval-ms`)
-- `--keep-days 90` — prune old rows daily (`0` keeps forever)
-- `--ticks N` — bounded run (cron-style sampling / benchmarks)
-- One process per database: a second writer exits because `<db>.lock` is held
-- Corrupt snapshot: loads `.bak` and heals; if both are unreadable the
-  controller is marked degraded and history is **never overwritten**
-- systemd units: [`deploy/bloodflow.service`](deploy/bloodflow.service) (watch)
-  and [`deploy/bloodflow-serve.service`](deploy/bloodflow-serve.service) (serve)
+### Tuning & data safety
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--interval-ms` | `1000` | Tick cadence (min 100 ms for live serving; `0` allowed with `--ticks`) |
+| `--save-every-ms` | `2000` | Snapshot persistence cadence; ticks stay in memory |
+| `--keep-days` | `90` | Daily pruning of rows older than N days (`0` = forever) |
+| `--ticks N` | `0` | Bounded run (cron-style sampling, benchmarks) |
+| `--quota SIZE` | off | Daily quota threshold, accepts `B/KiB/MiB/GiB/TiB` |
+| `--token TOKEN` | `BLOODFLOW_TOKEN` | Protect `/api/*` |
+
+Operational guarantees:
+
+- **One writer per database.** A second `watch`/`serve` on the same `--db` exits; `<db>.lock` is held with a non-blocking `flock`.
+- **Corrupt snapshot recovery.** If `<db>` fails strict validation, bloodflow resumes from `<db>.bak` and heals the primary on the next save. If both are unreadable the controller is marked **degraded** and its files are **never overwritten**.
+- **Atomic snapshots.** Writes go through `write_atomic`; the preceding decodable snapshot is rotated to `<db>.bak` first.
+- **Alert dedup.** `notified_day` lives in `<db>.alert`, so restarts neither duplicate nor forget an already-crossed quota.
+
+## HTTP API
+
+| Method & path | Description |
+|---|---|
+| `GET /` | Embedded dashboard (auto-refresh every 5 s, no CDN, no build step) |
+| `GET /api/health` | `ok`, controller/degraded counts, today's up/down, active connections |
+| `GET /api/report?day=today\|all\|<day>&top=N` | Combined + per-controller summary and top hosts |
+
+`/api/report` response (abridged):
+
+```json
+{
+  "day": "20818",
+  "today_day": 20818,
+  "up": 13228,
+  "down": 41112,
+  "total": 54340,
+  "controllers": [
+    {
+      "name": "default",
+      "api": "http://127.0.0.1:9090",
+      "up": 13228, "down": 41112, "total": 54340,
+      "active": 39, "seeded": true,
+      "error": "", "load_ok": true, "last_poll_ms": 129902255, "rows": 8,
+      "hosts": [
+        { "host": "aicode.googleapis.com", "up": 0, "down": 16336, "total": 16336 }
+      ]
+    }
+  ],
+  "hosts": [
+    { "host": "aicode.googleapis.com", "up": 0, "down": 16336, "total": 16336 }
+  ]
+}
+```
+
+## Architecture
+
+```text
+               ┌──────────────────────────── one process ────────────────────────────┐
+mihomo (/connections) ◀──HTTP── poller task ──▶ Shared<Mutex<Store>> ──▶ HTTP adapter ──▶ /, /api/*
+   (1..N controllers)              │                    │
+                                   │                    └─ Engine (pure accounting, in memory)
+                                   ▼
+                     atomic snapshots + .bak + .lock + .alert files
+```
+
+| File | Responsibility | I/O |
+|---|---|---|
+| [`model.blood`](model.blood) | mihomo `/connections` JSON types and decoding | — |
+| [`engine.blood`](engine.blood) | Pure delta engine: apply, attribute, top hosts, summary, prune, strict codec | — |
+| [`storage.blood`](storage.blood) | Snapshot load policy, backup rotation, atomic writes, process lock, alert-day state | Fs |
+| [`state.blood`](state.blood) | `Store`: slots, engines, poll health, config, reports, health, retention | — |
+| [`poller.blood`](poller.blood) | Background poll task: fetch → lock → apply → unlock → persist/alert | HTTP, Fs, Clock |
+| [`api.blood`](api.blood) | HTTP adapter over the shared store, token auth, embedded dashboard | Clock |
+| [`main.blood`](main.blood) | Composition root: CLI, locks, store wiring, `watch`/`serve`/`report` | all |
+
+Design notes and invariants live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+### Data file
+
+`usage.tsv` is a tab-separated snapshot:
+
+```text
+V	2
+S	1                      # baseline observed
+A	<id>	<up>	<down>   # active connection marker
+<day>|<host>|<chain>|<process>|<rule>	<up>	<down>
+```
+
+v0.1 row-only files still load. Row key fields are sanitized (`TAB`, newline, `|` → space).
 
 ## Benchmark
 
-`bench/bench.py` starts a synthetic mihomo controller (growing per-connection
-counters) and runs the release binary and a Python reference poller with the
-same delta semantics on the same machine:
+[`bench/bench.py`](bench/bench.py) starts a synthetic mihomo controller with growing per-connection counters, then runs the release binary and a Python reference poller with identical delta and snapshot semantics on the same machine:
 
 ```sh
 python3 bench/bench.py --binary ./bloodflow --connections 500 --ticks 150
@@ -116,37 +240,46 @@ python3 bench/bench.py --binary ./bloodflow --connections 500 --ticks 150
 
 Apple Silicon, 2026-12-31, Python 3, loopback mock controller:
 
-| Connections / payload | Poller | ticks | seconds | ticks/s | ms/tick |
+| Connections / payload | Poller | Ticks | Seconds | Ticks/s | ms/tick |
 |---|---|---:|---:|---:|---:|
-| 500 / 154 KB, 150 ticks | bloodflow | 150 | 0.195 | 768 | 1.3 |
-| 500 / 154 KB, 150 ticks | Python ref | 150 | 0.316 | 475 | 2.1 |
-| 2000 / 615 KB, 100 ticks | bloodflow | 100 | 0.458 | 218 | 4.6 |
-| 2000 / 615 KB, 100 ticks | Python ref | 100 | 0.825 | 121 | 8.3 |
+| 500 / 154 KB | bloodflow | 150 | 0.195 | 768 | 1.3 |
+| 500 / 154 KB | Python ref | 150 | 0.316 | 475 | 2.1 |
+| 2,000 / 615 KB | bloodflow | 100 | 0.458 | 218 | 4.6 |
+| 2,000 / 615 KB | Python ref | 100 | 0.825 | 121 | 8.3 |
 
-The mock controller runs in Python and is a large share of wall time, so this
-measures end-to-end poll cost; typical production use is 1 tick/s with far
-fewer connections.
+The mock controller itself runs in Python and accounts for much of the wall time; this is an end-to-end ceiling check, not the engine's raw throughput. Typical production use is one tick per second with far fewer connections.
 
-## How it works
+## Deployment
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). In short:
-
-1. A background poller task fetches `GET /connections` from each controller.
-2. It locks the shared `Store`, applies per-connection deltas into each
-   controller's in-memory engine, and unlocks.
-3. Snapshots are published atomically at `--save-every-ms` (backup rotated
-   first); HTTP handlers read the same in-memory store with no disk I/O.
-4. The first poll ever is a baseline (zero bytes); active markers are persisted
-   so restarts and ticks count only growth. A brand-new connection counts from
-   zero.
+- **Linux (systemd user):** [`deploy/bloodflow-serve.service`](deploy/bloodflow-serve.service) runs `serve` with the dashboard; [`deploy/bloodflow.service`](deploy/bloodflow.service) runs `watch` only.
+- **macOS (launchd):** run the release binary with `nohup`/`launchd`; bridge Sparkle's Unix socket with `socat` as shown above.
+- **Remote controllers:** `--controller name=https://host:9090` works with HTTPS; outbound TLS uses Blood's `tls.Unaudited` implementation with system roots.
 
 ## Tests
 
-`blood test` covers decoding, delta accounting, baseline restart, marker
-persistence, malformed-file rejection, backup decode, retention pruning, API
-token enforcement, report/health routing and dashboard serving. Live E2E has
-been verified against the `x1-dev` mihomo controller.
+```sh
+blood test
+```
+
+Covered: JSON decoding, per-connection deltas, baseline restart semantics, active-marker persistence, strict malformed-file rejection, backup recovery, retention pruning, `Store` report/health, API token enforcement, routing and dashboard serving.
+
+## Limitations
+
+Honest boundaries of the current release:
+
+- Storage is a snapshot file, not SQLite/WAL. Each save rewrites remaining history, and a crash can lose up to `--save-every-ms` of accounting.
+- Controller fetches are sequential inside the poller task (3 s timeout each); one slow controller delays the others, though never HTTP responses.
+- Unix-socket controllers need a TCP bridge such as `socat`.
+- Outbound TLS is not independently audited (`tls.Unaudited`); webhook URLs containing credentials should be treated accordingly.
+- No SIGTERM graceful drain yet; a few seconds may be lost when stopped mid-interval.
+- Quota alerts are per controller per day; there are no per-host rules or dead-letter queue.
+
+See [`CHANGELOG.md`](CHANGELOG.md) for version history and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for design details.
+
+## Contributing
+
+Issues and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md). For security reports, see [`SECURITY.md`](SECURITY.md).
 
 ## License
 
-MIT © 2026 bloodflow contributors
+[MIT](LICENSE) © 2026 bloodflow contributors

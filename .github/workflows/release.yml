@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: macos-arm64
+            asset: bloodflow-macos-arm64
+            smoke: ./bloodflow-macos-arm64 report --db /tmp/bloodflow-smoke.tsv
+          - runner: macos-15-intel
+            target: macos-x64
+            asset: bloodflow-macos-x64
+            smoke: ./bloodflow-macos-x64 report --db /tmp/bloodflow-smoke.tsv
+          - runner: ubuntu-24.04
+            target: linux-x64
+            asset: bloodflow-linux-x64
+            smoke: ./bloodflow-linux-x64 report --db /tmp/bloodflow-smoke.tsv
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+            asset: bloodflow-linux-arm64
+            smoke: ./bloodflow-linux-arm64 report --db /tmp/bloodflow-smoke.tsv
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Toolchain version
+        run: blood --version
+      - name: Fetch dependencies
+        run: blood pkg fetch
+      - name: Build release binary
+        run: blood build --release --target ${{ matrix.target }} bloodflow.main -o ${{ matrix.asset }}
+      - name: Smoke test
+        run: |
+          ${{ matrix.smoke }}
+          ls -lh ${{ matrix.asset }}
+          file ${{ matrix.asset }} || true
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum bloodflow-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/bloodflow-*
+            dist/SHA256SUMS
+          generate_release_notes: true
+          fail_on_unmatched_files: true
