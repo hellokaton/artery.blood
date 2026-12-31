@@ -185,6 +185,46 @@ pub fn Store.prune(mut s: Store, today: u64, keep_days: u64) -> u64 {
     removed
 }
 
+@derive(std.Json)
+pub struct DayRow {
+    pub day: u64,
+    pub up: u64,
+    pub down: u64,
+    pub total: u64,
+}
+
+@derive(std.Json)
+pub struct History {
+    pub today_day: u64,
+    pub days: Vec<DayRow>,
+}
+
+/// Aggregate per-day totals for the last `limit_days` days, optionally
+/// filtered to one controller name.
+pub fn Store.history(s: Store, controller: str, limit_days: u64, today: u64) -> History {
+    let cutoff = if today + 1 > limit_days { today + 1 - limit_days } else { 0 }
+    let acc = Map.new<u64, artery.engine.Totals>()
+    for slot in s.slots {
+        if controller.len() > 0 && slot.ctrl.name != controller { continue }
+        slot.engine.rows.for_each({ key, val =>
+            let parts = key.split("|")
+            if parts.len() < 5 { return }
+            let d = std.num.parse_u64(parts[0]) ?? 0
+            if d < cutoff || d > today { return }
+            let prev = acc.lookup(d) ?? artery.engine.Totals {}
+            acc.insert(d, artery.engine.Totals { up: prev.up + val.up, down: prev.down + val.down })
+        })
+    }
+    let days: Vec<DayRow> = []
+    acc.for_each({ day, tot =>
+        days.push(DayRow { day, up: tot.up, down: tot.down, total: tot.up + tot.down })
+    })
+    days.sort_by({ (a: DayRow, b: DayRow) -> std.Ordering =>
+        if a.day < b.day { .Less } else if a.day > b.day { .Greater } else { .Equal }
+    })
+    History { today_day: today, days }
+}
+
 fn rows_of(e: artery.engine.Engine, day: Option<u64>, limit: u64) -> Vec<HostRow> {
     let out: Vec<HostRow> = []
     for h in e.top_hosts(day, limit) {

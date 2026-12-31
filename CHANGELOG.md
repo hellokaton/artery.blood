@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.1 — 2026-12-31
+
+### Dashboard
+- Modern UI refresh: light/dark themes (follows system preference, persisted), English/简体中文 switch (persisted), responsive layout, traffic-split donut, iconography, empty/error/degraded states.
+- Machine-aware view: named controllers appear as machine filter chips; selecting a machine scopes totals, top hosts, split and history; combined host rows show which machines contributed to each host.
+- Host search and sort (total/upload/download/name).
+- Last 14 days history chart backed by new `GET /api/history?days=14&controller=<name>` endpoint.
+
 ## v0.3.0 — 2026-12-31
 
 > Renamed from `bloodflow` to **Artery.blood** (`artery` binary/CLI, repo `hellokaton/artery.blood`).

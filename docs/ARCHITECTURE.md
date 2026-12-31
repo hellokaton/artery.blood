@@ -76,6 +76,11 @@ Row key fields are sanitized (`TAB`, newline, `|` → space).
 - `GET /api/health` → `{ ok, controllers, degraded, today_up/down, active_connections }`
 - `GET /api/report?day=today|all|<day>&top=N` → combined + per-controller hosts,
   with `load_ok`, `error`, `last_poll_ms`, `rows` per controller.
+- `GET /api/history?days=14&controller=<name>` → per-day totals for the
+  dashboard chart, optionally scoped to one named machine.
+- Dashboard: responsive light/dark themes, English/中文, machine filter bar,
+  per-host machine attribution chips, host search/sort, traffic split donut,
+  14-day history chart; all assets are embedded in the binary.
 
 ## Known limits (honest)
 

@@ -33,8 +33,8 @@ play.googleapis.com          39 B      279 B     318 B
 
 - **Accurate delta accounting.** The first sample is a baseline; persisted active-connection markers keep every tick and every restart counting only real growth. No restart spikes, no re-billed bytes.
 - **Rich attribution.** Every byte is attributed to host, selected chain, process, rule and UTC+8 day — not just a total counter.
-- **Embedded dashboard + JSON API.** One process polls and serves; the read path is an in-memory shared store, never disk I/O.
-- **Multi-controller in one process.** Poll local mihomo and remote servers side by side; snapshots stay separate, the dashboard aggregates them.
+- **Modern embedded dashboard + JSON API.** Light/dark themes, English/中文, machine filter chips, per-host machine attribution chips, host search/sort, 14-day history chart, traffic split donut — all in one process, with an in-memory read path and no CDN/build step.
+- **Multi-controller in one process.** Poll local mihomo and remote servers side by side; each is a named machine (`--controller mac=… --controller x1=…`), snapshots stay separate, and the dashboard lets you filter by machine or see combined attribution chips per host.
 - **Quota alerts that survive restarts.** Edge-triggered webhook JSON and Bark push, deduplicated per controller per day, with retry on failed delivery.
 - **Fail-closed storage.** Strict decoding, atomic snapshots, automatic `.bak` recovery, advisory process lock, and a hard refusal to overwrite history it cannot read.
 - **Tiny footprint.** Native single binary, zero runtime; measured **~6.9 MB RSS** at 2,000 connections.
@@ -184,6 +184,7 @@ Operational guarantees:
 | `GET /` | Embedded dashboard (auto-refresh every 5 s, no CDN, no build step) |
 | `GET /api/health` | `ok`, controller/degraded counts, today's up/down, active connections |
 | `GET /api/report?day=today\|all\|<day>&top=N` | Combined + per-controller summary and top hosts |
+| `GET /api/history?days=14&controller=<name>` | Per-day up/down totals for the dashboard history chart (optional machine filter) |
 
 `/api/report` response (abridged):
 
