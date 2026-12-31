@@ -16,14 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            target: macos-arm64
-            asset: artery-macos-arm64
-            smoke: ./artery-macos-arm64 report --db /tmp/artery-smoke.tsv
-          - runner: macos-15
-            target: macos-x64
-            asset: artery-macos-x64
-            smoke: ""
           - runner: ubuntu-24.04
             target: linux-x64
             asset: artery-linux-x64
@@ -57,6 +49,34 @@ jobs:
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Toolchain version
+        run: blood --version
+      - name: Fetch dependencies
+        run: blood pkg fetch
+      - name: Build release binaries (arm64 native, x64 cross)
+        run: |
+          blood build --release --target macos-arm64 artery.main -o artery-macos-arm64
+          blood build --release --target macos-x64 artery.main -o artery-macos-x64
+      - name: Smoke test
+        run: |
+          ./artery-macos-arm64 report --db /tmp/artery-smoke.tsv
+          ls -lh artery-macos-*
+          file artery-macos-*
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artery-macos
+          path: artery-macos-*
           if-no-files-found: error
 
   build-windows:
@@ -94,7 +114,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build-unix, build-windows]
+    needs: [build-unix, build-macos, build-windows]
     runs-on: ubuntu-24.04
     steps:
       - name: Download artifacts
