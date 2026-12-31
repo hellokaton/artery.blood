@@ -46,8 +46,10 @@ jobs:
       - name: Build release binary
         run: blood build --release --target ${{ matrix.target }} artery.main -o ${{ matrix.asset }}
       - name: Smoke test
+        env:
+          SMOKE_CMD: ${{ matrix.smoke }}
         run: |
-          if [ -n "${{ matrix.smoke }}" ]; then ${{ matrix.smoke }}; fi
+          if [ -n "$SMOKE_CMD" ]; then sh -c "$SMOKE_CMD"; fi
           ls -lh ${{ matrix.asset }}
           file ${{ matrix.asset }} || true
       - name: Upload artifact
@@ -64,8 +66,13 @@ jobs:
       - name: Install Blood
         shell: pwsh
         run: |
-          irm https://blood-lang.org/install.ps1 | iex
+          Invoke-WebRequest -UseBasicParsing -Uri https://blood-lang.org/install.ps1 -OutFile "$env:TEMP\blood-install.ps1"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\blood-install.ps1" -NoPathUpdate
           $bin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
+          if (-not (Test-Path (Join-Path $bin "blood.exe"))) {
+            Get-ChildItem -Path $env:LOCALAPPDATA -Filter blood.exe -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+            throw "blood.exe not found under $bin"
+          }
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           & (Join-Path $bin "blood.exe") --version
       - name: Fetch dependencies
