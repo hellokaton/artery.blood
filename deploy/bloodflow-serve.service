@@ -1,0 +1,18 @@
+# systemd user unit for bloodflow serve (poller + embedded dashboard/API)
+# mkdir -p ~/.config/systemd/user && cp deploy/bloodflow-serve.service ~/.config/systemd/user/
+# systemctl --user daemon-reload && systemctl --user enable --now bloodflow-serve.service
+[Unit]
+Description=bloodflow mihomo traffic accounting + dashboard
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/bloodflow serve --api http://127.0.0.1:9090 --db %h/.local/share/bloodflow/usage.tsv --listen 127.0.0.1:8787 --interval-ms 1000 --print-every 60
+Restart=on-failure
+RestartSec=5
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

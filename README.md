@@ -8,8 +8,8 @@ deltas per **host × chain × process × rule × day**, and keeps the result in 
 compact TSV snapshot. No packet capture, no root, no Prometheus stack, no
 runtime dependencies.
 
-> Status: early alpha. Core engine + CLI are implemented and tested; an HTTP
-> dashboard and multi-controller UI are next (see [roadmap](docs/ARCHITECTURE.md#roadmap-v02)).
+> Status: v0.2 alpha. Core engine, CLI, embedded HTTP API + dashboard,
+> multi-controller polling, quota webhooks and a benchmark suite are implemented.
 
 ## Why it is fast / different
 
@@ -19,7 +19,10 @@ runtime dependencies.
 | Sampling | 1 s (configurable down to 100 ms) | 30 s – 5 min |
 | Delta safety | First snapshot baseline; per-connection deltas | Often re-counts on restart |
 | Attribution | host, chain, process, rule, day | usually host only |
-| Storage | zero-dependency text snapshot | SQLite + Docker + Prometheus |
+| Storage | atomic TSV snapshot with active markers | SQLite + Docker + Prometheus |
+| Dashboard | embedded single-page UI + JSON API | separate container |
+| Multi-controller | yes, in one process | usually one instance each |
+| Quota alerts | webhook + Bark on daily threshold | usually external rules |
 | Resource use | one small process, no GC runtime | container stack |
 
 The engine does no network I/O in tests and has deterministic unit tests for
@@ -42,6 +45,41 @@ Mac use):
 
 ```sh
 ./bloodflow watch --api http://127.0.0.1:9090 --db usage.tsv --interval-ms 1000
+```
+
+Run the embedded API + dashboard (polls and serves in one process):
+
+```sh
+./bloodflow serve --api http://127.0.0.1:9090 --db usage.tsv --listen 127.0.0.1:8787
+# open http://127.0.0.1:8787
+```
+
+Endpoints:
+
+- `GET /` — single-page dashboard (auto-refresh every 5 s, no build step, no CDN)
+- `GET /api/health` — liveness + today's totals + active connections
+- `GET /api/report?day=today|all|<day>&top=50` — per-controller and combined top hosts
+
+Multi-controller (each controller gets `BASE.<name>.tsv`; the dashboard/API aggregates them):
+
+```sh
+./bloodflow serve \
+  --controller x1=http://127.0.0.1:19090 \
+  --controller mac=http://127.0.0.1:19091 \
+  --db usage.tsv --listen 127.0.0.1:8787
+```
+
+Daily quota alert (edge-triggered once per crossing, webhook JSON + optional Bark push):
+
+```sh
+./bloodflow watch --api http://127.0.0.1:9090 --db usage.tsv \
+  --quota 10GiB --webhook https://example.com/hook --bark-key YOUR_KEY
+```
+
+Webhook payload:
+
+```json
+{"event":"quota_exceeded","controller":"default","up":0,"down":0,"total":10737418240,"quota":10737418240,"message":"..."}
 ```
 
 Show today's top hosts:
@@ -68,6 +106,29 @@ systemctl --user daemon-reload
 systemctl --user enable --now bloodflow.service
 ```
 
+## Benchmark
+
+`bench/bench.py` starts a synthetic mihomo controller (growing per-connection
+counters), then runs the release `bloodflow` binary and the Python reference
+poller (`bench/ref_poller.py`, same delta semantics, atomic snapshot per tick)
+on the same machine:
+
+```sh
+python3 bench/bench.py --binary ./bloodflow --connections 500 --ticks 150
+```
+
+Measured on an Apple Silicon Mac (2026-12-31, Python 3, mock controller on
+loopback, 2000 connections / ~615 KB `/connections` payload, 100 ticks):
+
+| Poller | ticks | seconds | ticks/s | ms/tick |
+|---|---:|---:|---:|---:|
+| bloodflow (release) | 100 | 0.54 | 186 | 5.4 |
+| Python reference | 100 | 0.91 | 110 | 9.1 |
+
+The mock controller runs in Python and is a large share of the wall time, so
+this measures end-to-end poll cost, not just the parser. Typical production use
+is 1 tick/second with <100 connections, far below this benchmark's load.
+
 ## Example output
 
 ```
@@ -84,11 +145,13 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). In short:
 1. Poll `GET /connections` on the mihomo controller.
 2. Compare each connection's `upload`/`download` with the previous snapshot.
 3. Add only the delta to `day|host|chain|process|rule`.
-4. Atomically rewrite the TSV snapshot; never persist active connection marks.
+4. Atomically rewrite the TSV snapshot including active connection markers, so restarts and ticks continue from exact per-connection counters.
 
-The first poll after start is a baseline (zero bytes counted); a connection
-created after the baseline counts from zero. This avoids the classic restart
-spike.
+The first poll ever is a baseline (zero bytes counted); after that, active
+markers are persisted and reloaded across ticks/restarts, so existing
+connections only count their growth. A brand-new connection counts from zero.
+This avoids the classic restart spike without losing bytes on long-lived
+connections.
 
 ## License
 
