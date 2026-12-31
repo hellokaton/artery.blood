@@ -1,4 +1,4 @@
-namespace bloodflow.poller
+namespace artery.poller
 
 pub fn today_day() -> u64 needs { std.sys.Clock } {
     let ns = std.sys.Clock.wall().ns + 8i64 * 3_600_000_000_000i64
@@ -14,13 +14,13 @@ pub fn fmt_bytes(n: u64) -> str {
     else { "$n B" }
 }
 
-fn fetch_connections(api: str) -> bloodflow.model.ConnectionsResponse needs { http.Client } fails { http.ClientError, std.json.Bad } {
+fn fetch_connections(api: str) -> artery.model.ConnectionsResponse needs { http.Client } fails { http.ClientError, std.json.Bad } {
     let req = http.ClientRequest.get("$api/connections")
         .with_timeout(http.ClientTimeout { total_ms: 3000 })
         .with_max_response_bytes(4 * 1024 * 1024)
     let resp = http.Client.execute(req)?.filter_status_ok()?
     let text = resp.text()?
-    bloodflow.model.decode_response(text)?
+    artery.model.decode_response(text)?
 }
 
 fn json_escape(s: str) -> str {
@@ -46,7 +46,7 @@ fn post_json(url: str, body: str) -> bool needs { http.Client } {
     resp.status >= 200 && resp.status < 300
 }
 
-fn fire_alert(name: str, up: u64, down: u64, total: u64, alerts: bloodflow.state.AlertConfig) -> bool needs { http.Client, std.sys.Stdio } {
+fn fire_alert(name: str, up: u64, down: u64, total: u64, alerts: artery.state.AlertConfig) -> bool needs { http.Client, std.sys.Stdio } {
     let msg = "controller $name used ${fmt_bytes(total)} today (up ${fmt_bytes(up)}, down ${fmt_bytes(down)}), quota ${fmt_bytes(alerts.quota_bytes)}"
     let delivered = false
     if !alerts.webhook_url.is_empty() {
@@ -59,7 +59,7 @@ fn fire_alert(name: str, up: u64, down: u64, total: u64, alerts: bloodflow.state
         }
     }
     if !alerts.bark_key.is_empty() {
-        let body = "{\"device_key\":\"${json_escape(alerts.bark_key)}\",\"title\":\"bloodflow quota\",\"body\":\"${json_escape(msg)}\",\"group\":\"bloodflow\"}"
+        let body = "{\"device_key\":\"${json_escape(alerts.bark_key)}\",\"title\":\"artery quota\",\"body\":\"${json_escape(msg)}\",\"group\":\"artery\"}"
         if post_json("https://api.day.app/push", body) {
             std.sys.Stdio.eprintln("alert: bark delivered ($msg)")
             delivered = true
@@ -73,15 +73,15 @@ fn fire_alert(name: str, up: u64, down: u64, total: u64, alerts: bloodflow.state
 /// Background (or watch) poll loop. All network and file I/O happen here,
 /// outside the HTTP reactor; the shared Store is locked only for in-memory
 /// updates and encoding snapshots.
-pub fn run(move store: std.sync.Shared<std.sync.Mutex<bloodflow.state.Store>>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+pub fn run(move store: std.sync.Shared<std.sync.Mutex<artery.state.Store>>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
     // Take one owning copy of the controller list and config; the store holds
     // the live engines and is locked only for short in-memory updates.
-    let (cfg, controllers): (bloodflow.state.PollConfig, Vec<bloodflow.model.Controller>) = std.sync.Shared.with_mutex<bloodflow.state.Store, (bloodflow.state.PollConfig, Vec<bloodflow.model.Controller>)>(store, |mut st: bloodflow.state.Store| -> (bloodflow.state.PollConfig, Vec<bloodflow.model.Controller>) {
-        let cs: Vec<bloodflow.model.Controller> = []
+    let (cfg, controllers): (artery.state.PollConfig, Vec<artery.model.Controller>) = std.sync.Shared.with_mutex<artery.state.Store, (artery.state.PollConfig, Vec<artery.model.Controller>)>(store, |mut st: artery.state.Store| -> (artery.state.PollConfig, Vec<artery.model.Controller>) {
+        let cs: Vec<artery.model.Controller> = []
         for slot in st.slots {
-            cs.push(bloodflow.model.Controller { name: slot.ctrl.name.clone(), api: slot.ctrl.api.clone(), db: slot.ctrl.db.clone() })
+            cs.push(artery.model.Controller { name: slot.ctrl.name.clone(), api: slot.ctrl.api.clone(), db: slot.ctrl.db.clone() })
         }
-        (bloodflow.state.PollConfig.detached(st.cfg), cs)
+        (artery.state.PollConfig.detached(st.cfg), cs)
     })
     let ticks: u64 = 0
     let last_save: Vec<u64> = Vec.filled<u64>(controllers.len(), 0u64)
@@ -95,7 +95,7 @@ pub fn run(move store: std.sync.Shared<std.sync.Mutex<bloodflow.state.Store>>) n
         // Retention runs at most once per civil day, and forces a save when it prunes.
         let pruned: u64 = 0
         if day != last_prune_day && cfg.keep_days > 0 {
-            pruned = std.sync.Shared.with_mutex<bloodflow.state.Store, u64>(store, |mut st: bloodflow.state.Store| -> u64 {
+            pruned = std.sync.Shared.with_mutex<artery.state.Store, u64>(store, |mut st: artery.state.Store| -> u64 {
                 st.prune(day, cfg.keep_days)
             })
             last_prune_day = day
@@ -105,20 +105,20 @@ pub fn run(move store: std.sync.Shared<std.sync.Mutex<bloodflow.state.Store>>) n
         for i in 0..controllers.len() {
             // Fail closed: a slot whose snapshot could not be read is shown as
             // degraded and never overwritten.
-            let load_ok = std.sync.Shared.with_mutex<bloodflow.state.Store, bool>(store, |mut st: bloodflow.state.Store| -> bool {
+            let load_ok = std.sync.Shared.with_mutex<artery.state.Store, bool>(store, |mut st: artery.state.Store| -> bool {
                 if i >= st.slots.len() { return false }
                 st.slots[i].load_ok
             })
             if !load_ok { continue }
-            let resp: Option<bloodflow.model.ConnectionsResponse> = try { .Some(fetch_connections(controllers[i].api)?) } catch { _ => .None }
+            let resp: Option<artery.model.ConnectionsResponse> = try { .Some(fetch_connections(controllers[i].api)?) } catch { _ => .None }
             if resp is .None {
-                std.sync.Shared.with_mutex<bloodflow.state.Store, ()>(store, |mut st: bloodflow.state.Store| {
+                std.sync.Shared.with_mutex<artery.state.Store, ()>(store, |mut st: artery.state.Store| {
                     st.mark_poll_error(i, "fetch failed", now)
                 })
                 continue
             }
             let save_due = last_tick || last_save[i] == 0 || now >= last_save[i] + cfg.save_every_ms || pruned > 0
-            let (text, decision): (str, bloodflow.state.AlertDecision) = std.sync.Shared.with_mutex<bloodflow.state.Store, (str, bloodflow.state.AlertDecision)>(store, |mut st: bloodflow.state.Store| -> (str, bloodflow.state.AlertDecision) {
+            let (text, decision): (str, artery.state.AlertDecision) = std.sync.Shared.with_mutex<artery.state.Store, (str, artery.state.AlertDecision)>(store, |mut st: artery.state.Store| -> (str, artery.state.AlertDecision) {
                 if resp is .Some(r) {
                     let _ = st.apply_sample(i, r, day, now)
                 }
@@ -128,26 +128,26 @@ pub fn run(move store: std.sync.Shared<std.sync.Mutex<bloodflow.state.Store>>) n
             })
             if decision.should_fire {
                 if fire_alert(controllers[i].name, decision.today_up, decision.today_down, decision.today_total, cfg.alerts) {
-                    std.sync.Shared.with_mutex<bloodflow.state.Store, ()>(store, |mut st: bloodflow.state.Store| {
+                    std.sync.Shared.with_mutex<artery.state.Store, ()>(store, |mut st: artery.state.Store| {
                         st.mark_alerted(i, day)
                     })
-                    bloodflow.storage.save_alert_day(controllers[i].db, day)
+                    artery.storage.save_alert_day(controllers[i].db, day)
                 }
             }
             // Scan again to keep total count including failed slots for printing.
-            let ok_now = std.sync.Shared.with_mutex<bloodflow.state.Store, bool>(store, |mut st: bloodflow.state.Store| -> bool {
+            let ok_now = std.sync.Shared.with_mutex<artery.state.Store, bool>(store, |mut st: artery.state.Store| -> bool {
                 if i >= st.slots.len() { return false }
                 st.slots[i].last_poll_ok
             })
             if ok_now { healthy += 1 }
             if text.len() > 0 {
-                bloodflow.storage.write_snapshot(controllers[i].db, text) catch { _ => {} }
+                artery.storage.write_snapshot(controllers[i].db, text) catch { _ => {} }
                 last_save[i] = now
             }
         }
         ticks += 1
         if ticks == 1 || (ticks - 1) % cfg.print_every == 0 || last_tick {
-            let (up, down, active): (u64, u64, u64) = std.sync.Shared.with_mutex<bloodflow.state.Store, (u64, u64, u64)>(store, |mut st: bloodflow.state.Store| -> (u64, u64, u64) {
+            let (up, down, active): (u64, u64, u64) = std.sync.Shared.with_mutex<artery.state.Store, (u64, u64, u64)>(store, |mut st: artery.state.Store| -> (u64, u64, u64) {
                 let h = st.health(day)
                 (h.today_up, h.today_down, h.active_connections)
             })
@@ -157,5 +157,5 @@ pub fn run(move store: std.sync.Shared<std.sync.Mutex<bloodflow.state.Store>>) n
             std.sys.Clock.sleep(std.time.Duration { ns: (cfg.interval_ms.to_i64() * 1_000_000i64) })
         }
     }
-    std.sync.Shared.release_mutex<bloodflow.state.Store>(move store)
+    std.sync.Shared.release_mutex<artery.state.Store>(move store)
 }

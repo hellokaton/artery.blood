@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Compare bloodflow (release binary) with the Python reference poller.
+"""Compare artery (release binary) with the Python reference poller.
 
-Usage: python3 bench/bench.py [--binary /tmp/bloodflow] [--connections 500 --ticks 200]
+Usage: python3 bench/bench.py [--binary /tmp/artery] [--connections 500 --ticks 200]
 Starts a local synthetic mihomo controller, runs both pollers sequentially, prints a table.
 """
 import argparse
@@ -25,7 +25,7 @@ def run(cmd, timeout=120):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--binary", default=os.environ.get("BLOODFLOW_BIN", "/tmp/bloodflow"))
+    ap.add_argument("--binary", default=os.environ.get("ARTERY_BIN", "/tmp/artery"))
     ap.add_argument("--connections", type=int, default=500)
     ap.add_argument("--ticks", type=int, default=200)
     ap.add_argument("--port", type=int, default=19190)
@@ -45,14 +45,14 @@ def main():
         import urllib.request
         payload_size = len(urllib.request.urlopen(api + "/connections", timeout=3).read())
 
-        ref_db = "/tmp/bloodflow_bench_ref.tsv"
+        ref_db = "/tmp/artery_bench_ref.tsv"
         _, py_out = run(
             [sys.executable, os.path.join(ROOT, "bench/ref_poller.py"), "--api", api, "--db", ref_db, "--ticks", str(args.ticks)]
         )
         py = json.loads(py_out)
         os.path.exists(ref_db) and os.remove(ref_db)
 
-        bf_db = "/tmp/bloodflow_bench_bf.tsv"
+        bf_db = "/tmp/artery_bench_bf.tsv"
         if os.path.exists(bf_db):
             os.remove(bf_db)
         bf_time, bf_out = run(
@@ -62,10 +62,10 @@ def main():
 
         print(f"\nconnections={args.connections}, ticks={args.ticks}, response={payload_size} bytes")
         print(f"{'poller':<14}{'ticks':>7}{'seconds':>10}{'ticks/s':>10}{'ms/tick':>10}")
-        print(f"{'bloodflow':<14}{args.ticks:>7}{bf_time:>10.3f}{args.ticks / bf_time:>10.1f}{bf_time * 1000 / args.ticks:>10.2f}")
+        print(f"{'artery':<14}{args.ticks:>7}{bf_time:>10.3f}{args.ticks / bf_time:>10.1f}{bf_time * 1000 / args.ticks:>10.2f}")
         print(f"{'python-ref':<14}{args.ticks:>7}{py['seconds']:>10.3f}{py['ticks_per_sec']:>10.1f}{py['ms_per_tick']:>10.2f}")
         print(f"\nspeedup: {py['seconds'] / bf_time:.2f}x")
-        print("bloodflow last line:", bf_out.strip().splitlines()[-1] if bf_out.strip() else "(no output)")
+        print("artery last line:", bf_out.strip().splitlines()[-1] if bf_out.strip() else "(no output)")
     finally:
         srv.terminate()
         try:

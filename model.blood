@@ -1,4 +1,4 @@
-namespace bloodflow.model
+namespace artery.model
 
 /// One active connection from mihomo's `GET /connections`.
 @derive(std.Json)

@@ -1,6 +1,6 @@
 # Architecture
 
-bloodflow is a single-binary traffic accounting daemon for mihomo (Clash Meta).
+artery is a single-binary traffic accounting daemon for mihomo (Clash Meta).
 It polls the external controller and records byte *deltas* per
 `day × host × chain × process × rule`. No packet capture, no root, no database
 server, no runtime.
@@ -69,7 +69,7 @@ Row key fields are sanitized (`TAB`, newline, `|` → space).
 
 ## Operations
 
-- `--token TOKEN` (or `BLOODFLOW_TOKEN`) requires `X-Bloodflow-Token` or
+- `--token TOKEN` (or `ARTERY_TOKEN`) requires `X-Artery-Token` or
   `Authorization: Bearer` on `/api/*`; `/` serves only the static dashboard
   shell. Bind loopback by default; use `--listen 0.0.0.0:8787` plus `--token`
   behind a TLS reverse proxy for remote access.

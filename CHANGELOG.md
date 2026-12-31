@@ -2,6 +2,8 @@
 
 ## v0.3.0 — 2026-12-31
 
+> Renamed from `bloodflow` to **Artery.blood** (`artery` binary/CLI, repo `hellokaton/artery.blood`).
+
 ### Architecture
 - Split the binary into single-responsibility layers: pure `engine`, `state.Store`, `storage` policy, background `poller`, HTTP `api` adapter, and composition-root `main`.
 - Single-writer shared state: the poller task is the only mutator of `Shared<Mutex<Store>>`; HTTP handlers read the in-memory store with no disk I/O.
@@ -14,11 +16,11 @@
 - Atomic snapshots rotate only a decodable previous file into `.bak` before replace.
 - Advisory `flock` per database (`<db>.lock`); a second writer exits.
 - Daily retention pruning (`--keep-days`, default 90).
-- Token auth for `/api/*` (`--token` / `BLOODFLOW_TOKEN`); dashboard prompts on 401 and displays controller errors.
+- Token auth for `/api/*` (`--token` / `ARTERY_TOKEN`); dashboard prompts on 401 and displays controller errors.
 - Quota alerts now deduplicate per controller per day across restarts (`<db>.alert`) and retry failed delivery after 60 s.
 
 ### Added
-- Prebuilt release binaries (macOS ARM64/x64, Linux ARM64/x64), `SHA256SUMS`, GitHub Release workflow, and one-line `install.sh`.
+- Prebuilt release binaries for macOS (ARM64/x64), Linux (x64/ARM64) and Windows (x64), `SHA256SUMS`, GitHub Release workflow, `install.sh` and `install.ps1`.
 - Embedded dashboard + API: `GET /`, `GET /api/health`, `GET /api/report?day=today|all|<day>&top=N`.
 - Multi-controller polling with per-controller snapshots and combined report.
 - `serve` command, `--token`, `--save-every-ms`, `--keep-days`, `--ticks N`.

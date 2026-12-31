@@ -1,14 +1,16 @@
 <div align="center">
 
-# bloodflow
+# Artery.blood
 
 **用单个 ~2 MB 原生二进制实现 Mihomo（Clash Meta）按域名流量统计 —— 使用 [Blood](https://github.com/anomalyco/blood) 编写。**
 
-[![CI](https://github.com/hellokaton/bloodflow/actions/workflows/ci.yml/badge.svg)](https://github.com/hellokaton/bloodflow/actions/workflows/ci.yml)
+**macOS · Linux · Windows** —— 一个静态二进制，无运行时、无需 root。
+
+[![CI](https://github.com/hellokaton/artery.blood/actions/workflows/ci.yml/badge.svg)](https://github.com/hellokaton/artery.blood/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Blood 0.0.28+](https://img.shields.io/badge/Blood-0.0.28%2B-purple.svg)](https://github.com/anomalyco/blood)
 [![Single binary](https://img.shields.io/badge/binary-~1.9%20MB-success.svg)](#基准测试)
-[![Release](https://img.shields.io/github/v/release/hellokaton/bloodflow)](https://github.com/hellokaton/bloodflow/releases)
+[![Release](https://img.shields.io/github/v/release/hellokaton/artery.blood)](https://github.com/hellokaton/artery.blood/releases)
 
 [English](README.md) · 简体中文
 
@@ -16,12 +18,12 @@
 
 ---
 
-`bloodflow` 回答代理服务商永远不会回答的问题：**今天到底是哪些域名吃掉了流量？**
+**Artery.blood**（命令 `artery`）回答代理服务商永远不会回答的问题：**今天到底是哪些域名吃掉了流量？**
 
 它轮询 mihomo 的 `/connections` 接口，把每条连接的字节增量归因到 `日期 × 域名 × 策略链 × 进程 × 规则`，内置 JSON API 与单页仪表盘，支持多 controller 聚合与每日配额告警。无需抓包、无需 root、无需 Prometheus，也没有任何运行时依赖。
 
 ```text
-bloodflow (day 20818): up 248 B, down 881 B, total 1.1 KiB
+artery (day 20818): up 248 B, down 881 B, total 1.1 KiB
 HOST                         UP        DOWN      TOTAL
 msg-frontier.feishu.cn       53 B      524 B     577 B
 play.googleapis.com          39 B      279 B     318 B
@@ -41,37 +43,53 @@ play.googleapis.com          39 B      279 B     318 B
 
 ### 预编译二进制（推荐）
 
-从 [GitHub Releases](https://github.com/hellokaton/bloodflow/releases) 下载对应平台的二进制（macOS ARM64/x64、Linux ARM64/x64），或使用一键脚本安装最新版：
+从 [GitHub Releases](https://github.com/hellokaton/artery.blood/releases) 下载对应平台的二进制：
+
+| 平台 | 文件 |
+|---|---|
+| macOS Apple Silicon | `artery-macos-arm64` |
+| macOS Intel | `artery-macos-x64` |
+| Linux x86_64 | `artery-linux-x64` |
+| Linux ARM64 | `artery-linux-arm64` |
+| Windows x86_64 | `artery-windows-x64.exe` |
+
+macOS / Linux 一键安装（校验 `SHA256SUMS`，安装到 `~/.local/bin/artery`）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hellokaton/bloodflow/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/hellokaton/artery.blood/main/install.sh | sh
 ```
 
-`install.sh` 会安装到 `~/.local/bin/bloodflow`，校验 release 的 SHA-256，并支持通过 `BLOODFLOW_VERSION=v0.3.0` 指定版本、`BLOODFLOW_INSTALL_DIR=/usr/local/bin` 指定安装目录。
+Windows PowerShell 一键安装（校验 `SHA256SUMS`，安装到 `%LOCALAPPDATA%\Programs\Artery\artery.exe` 并加入用户 PATH）：
+
+```powershell
+irm https://raw.githubusercontent.com/hellokaton/artery.blood/main/install.ps1 | iex
+```
+
+两个安装脚本均支持指定版本（`ARTERY_VERSION=v0.3.0` / `-Version v0.3.0`）与自定义安装目录（`ARTERY_INSTALL_DIR` / `-InstallDir`）。
 
 ### 从源码构建
 
 需要 [Blood](https://github.com/anomalyco/blood) 0.0.28+。
 
 ```sh
-git clone https://github.com/hellokaton/bloodflow.git
-cd bloodflow
+git clone https://github.com/hellokaton/artery.blood.git
+cd artery
 blood pkg fetch
 blood test
-blood build --release bloodflow.main -o bloodflow
+blood build --release artery.main -o artery
 ```
 
 连接 mihomo 外部控制器（默认 `127.0.0.1:9090`）：
 
 ```sh
 # 终端 1：轮询 + 仪表盘 + API
-./bloodflow serve --api http://127.0.0.1:9090 --db usage.tsv --listen 127.0.0.1:8787
+./artery serve --api http://127.0.0.1:9090 --db usage.tsv --listen 127.0.0.1:8787
 
 # 终端 2：或者只轮询并打印
-./bloodflow watch --api http://127.0.0.1:9090 --db usage.tsv --interval-ms 1000
+./artery watch --api http://127.0.0.1:9090 --db usage.tsv --interval-ms 1000
 
 # 命令行报表
-./bloodflow report --db usage.tsv --today --top 20
+./artery report --db usage.tsv --today --top 20
 ```
 
 打开 <http://127.0.0.1:8787> 查看仪表盘，或访问 API：
@@ -86,10 +104,10 @@ curl 'http://127.0.0.1:8787/api/report?day=today&top=20'
 ## 用法
 
 ```text
-bloodflow watch  --api URL --db FILE [--interval-ms 1000] [--print-every 60] [--ticks N]
-bloodflow watch  --controller NAME=URL [--controller NAME=URL ...] --db BASE.tsv
-bloodflow serve  [--listen 127.0.0.1:8787] [--token TOKEN] [--api URL --db FILE | --controller ...]
-bloodflow report --db FILE [--top 20] [--today | --day DAY]
+artery watch  --api URL --db FILE [--interval-ms 1000] [--print-every 60] [--ticks N]
+artery watch  --controller NAME=URL [--controller NAME=URL ...] --db BASE.tsv
+artery serve  [--listen 127.0.0.1:8787] [--token TOKEN] [--api URL --db FILE | --controller ...]
+artery report --db FILE [--top 20] [--today | --day DAY]
 ```
 
 ### 多 controller
@@ -97,7 +115,7 @@ bloodflow report --db FILE [--top 20] [--today | --day DAY]
 每个 controller 独立写入 `BASE.<name>.tsv`，仪表盘与 API 聚合展示：
 
 ```sh
-./bloodflow serve \
+./artery serve \
   --controller x1=http://127.0.0.1:19090 \
   --controller mac=http://127.0.0.1:19091 \
   --db usage.tsv --listen 127.0.0.1:8787
@@ -108,9 +126,9 @@ bloodflow report --db FILE [--top 20] [--today | --day DAY]
 当日累计流量达到 `--quota` 时触发；每个 controller 每天只投递一次（状态保存在 `<db>.alert`），失败的 webhook 每 60 秒重试：
 
 ```sh
-./bloodflow watch --api http://127.0.0.1:9090 --db usage.tsv \
+./artery watch --api http://127.0.0.1:9090 --db usage.tsv \
   --quota 10GiB \
-  --webhook https://example.com/hooks/bloodflow \
+  --webhook https://example.com/hooks/artery \
   --bark-key YOUR_BARK_KEY
 ```
 
@@ -137,12 +155,12 @@ Bark 使用 `POST https://api.day.app/push`，字段为 `device_key`、`title`�
 默认只绑定 loopback。对外暴露前请设置 token：
 
 ```sh
-export BLOODFLOW_TOKEN="$(openssl rand -hex 24)"
-./bloodflow serve --api http://127.0.0.1:9090 --db usage.tsv \
-  --listen 0.0.0.0:8787 --token "$BLOODFLOW_TOKEN"
+export ARTERY_TOKEN="$(openssl rand -hex 24)"
+./artery serve --api http://127.0.0.1:9090 --db usage.tsv \
+  --listen 0.0.0.0:8787 --token "$ARTERY_TOKEN"
 ```
 
-启用后 `/api/*` 需要 `X-Bloodflow-Token: <token>` 或 `Authorization: Bearer <token>`，仪表盘在首次 401 时提示输入；`/` 仅提供静态 HTML 外壳。公网访问请放在 TLS 反向代理之后，并给 mihomo 控制器自身配置 `secret`。
+启用后 `/api/*` 需要 `X-Artery-Token: <token>` 或 `Authorization: Bearer <token>`，仪表盘在首次 401 时提示输入；`/` 仅提供静态 HTML 外壳。公网访问请放在 TLS 反向代理之后，并给 mihomo 控制器自身配置 `secret`。
 
 ### 调优与数据安全
 
@@ -153,7 +171,7 @@ export BLOODFLOW_TOKEN="$(openssl rand -hex 24)"
 | `--keep-days` | `90` | 每日裁剪超过 N 天的历史行（`0` 为永久保留） |
 | `--ticks N` | `0` | 有限次运行（cron 采样、基准测试） |
 | `--quota SIZE` | 关闭 | 每日配额阈值，支持 `B/KiB/MiB/GiB/TiB` |
-| `--token TOKEN` | `BLOODFLOW_TOKEN` | 保护 `/api/*` |
+| `--token TOKEN` | `ARTERY_TOKEN` | 保护 `/api/*` |
 
 运行保证：
 
@@ -198,23 +216,24 @@ mihomo (/connections) ◀──HTTP── poller task ──▶ Shared<Mutex<Sto
 [`bench/bench.py`](bench/bench.py) 启动一个持续增长计数器的合成 mihomo controller，在同一台机器上对比 release 二进制与具有相同差值/快照语义的 Python 参考实现：
 
 ```sh
-python3 bench/bench.py --binary ./bloodflow --connections 500 --ticks 150
+python3 bench/bench.py --binary ./artery --connections 500 --ticks 150
 ```
 
 Apple Silicon，2026-12-31，Python 3，loopback 模拟 controller：
 
 | 连接数 / 负载 | 轮询器 | ticks | 秒 | ticks/s | ms/tick |
 |---|---|---:|---:|---:|---:|
-| 500 / 154 KB | bloodflow | 150 | 0.195 | 768 | 1.3 |
+| 500 / 154 KB | artery | 150 | 0.195 | 768 | 1.3 |
 | 500 / 154 KB | Python 参考 | 150 | 0.316 | 475 | 2.1 |
-| 2,000 / 615 KB | bloodflow | 100 | 0.458 | 218 | 4.6 |
+| 2,000 / 615 KB | artery | 100 | 0.458 | 218 | 4.6 |
 | 2,000 / 615 KB | Python 参考 | 100 | 0.825 | 121 | 8.3 |
 
 模拟 controller 由 Python 运行，本身占用了相当一部分墙钟时间；该结果衡量端到端轮询成本，不代表引擎裸吞吐。实际生产通常是 1 秒一次、连接数远小于此。
 
 ## 部署
 
-- **Linux（systemd user）**：[`deploy/bloodflow-serve.service`](deploy/bloodflow-serve.service) 运行 `serve` 与仪表盘；[`deploy/bloodflow.service`](deploy/bloodflow.service) 仅运行 `watch`。
+- **Windows**：直接运行 `artery.exe serve --api http://127.0.0.1:9090 --db usage.tsv --listen 127.0.0.1:8787`（报表用 `artery.exe report`，自启动可创建计划任务）。
+- **Linux（systemd user）**：[`deploy/artery-serve.service`](deploy/artery-serve.service) 运行 `serve` 与仪表盘；[`deploy/artery.service`](deploy/artery.service) 仅运行 `watch`。
 - **macOS（launchd）**：直接运行 release 二进制，Sparkle 的 Unix socket 用 `socat` 桥接。
 - **远程 controller**：支持 `--controller name=https://host:9090`；出站 TLS 使用 Blood 的 `tls.Unaudited` 实现和系统根证书。
 
@@ -243,4 +262,4 @@ blood test
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 bloodflow contributors
+[MIT](LICENSE) © 2026 artery contributors

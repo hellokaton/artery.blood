@@ -1,0 +1,20 @@
+# systemd user unit for artery serve (poller + embedded dashboard/API)
+# mkdir -p ~/.config/systemd/user && cp deploy/artery-serve.service ~/.config/systemd/user/
+# systemctl --user daemon-reload && systemctl --user enable --now artery-serve.service
+[Unit]
+Description=artery mihomo traffic accounting + dashboard
+After=network.target
+
+[Service]
+Type=simple
+# Set ARTERY_TOKEN in ~/.config/artery/env if listening beyond loopback.
+# EnvironmentFile=-%h/.config/artery/env
+ExecStart=%h/.local/bin/artery serve --api http://127.0.0.1:9090 --db %h/.local/share/artery/usage.tsv --listen 127.0.0.1:8787 --interval-ms 1000 --print-every 60 --keep-days 90
+Restart=on-failure
+RestartSec=5
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

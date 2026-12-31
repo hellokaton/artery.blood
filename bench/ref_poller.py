@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference Python poller with the same accounting semantics as bloodflow.
+"""Reference Python poller with the same accounting semantics as artery.
 
 Used only by `bench/bench.py`: polls `/connections` T times, attributes byte
 deltas to `day|host|chain|process|rule`, persists a snapshot atomically each

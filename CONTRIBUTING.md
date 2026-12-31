@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for considering a contribution to bloodflow.
+Thanks for considering a contribution to artery.
 
 ## Development setup
 
@@ -11,13 +11,13 @@ Thanks for considering a contribution to bloodflow.
    blood pkg fetch
    blood check
    blood test
-   blood build --release bloodflow.main -o bloodflow
+   blood build --release artery.main -o artery
    ```
 
 3. Run the benchmark (optional):
 
    ```sh
-   python3 bench/bench.py --binary ./bloodflow --connections 500 --ticks 150
+   python3 bench/bench.py --binary ./artery --connections 500 --ticks 150
    ```
 
 ## Ground rules
@@ -27,7 +27,7 @@ Thanks for considering a contribution to bloodflow.
 - Any change to the snapshot format must bump the `V` version row and remain able to load the previous format.
 - Add or update tests for behavior changes (`blood test` must pass) and keep `blood check` clean.
 - Update `README.md`, `README.zh-CN.md`, and `docs/ARCHITECTURE.md` when behavior, flags, API or storage format changes. README benchmark numbers should be re-measured, not estimated.
-- Keep `bloodflow` dependency-light. New dependencies need a clear justification.
+- Keep `artery` dependency-light. New dependencies need a clear justification.
 
 ## Commit and PR style
 
@@ -39,7 +39,7 @@ Thanks for considering a contribution to bloodflow.
 
 Please include:
 
-- bloodflow version/commit and Blood compiler version (`blood --version`)
+- artery version/commit and Blood compiler version (`blood --version`)
 - OS / architecture
 - exact command and flags used (redact addresses/tokens)
 - relevant log lines or `report` output

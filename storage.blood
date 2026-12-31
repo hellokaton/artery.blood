@@ -1,33 +1,33 @@
-namespace bloodflow.storage
+namespace artery.storage
 
 /// Outcome of loading one controller snapshot. `ok == false` means neither the
 /// primary file nor its `.bak` could be read/decoded: the caller must NOT save
 /// over it, so history is never silently replaced with an empty engine.
 pub struct LoadResult {
-    pub engine: bloodflow.engine.Engine,
+    pub engine: artery.engine.Engine,
     pub ok: bool = true,
     pub recovered: bool = false,
     pub error: str = "",
 }
 
 pub fn load_engine(path: str) -> LoadResult needs { std.sys.Fs } {
-    let exists = std.sys.Fs.exists(path) catch { _ => return LoadResult { engine: bloodflow.engine.Engine.new(), ok: false, error: "cannot stat $path" } }
+    let exists = std.sys.Fs.exists(path) catch { _ => return LoadResult { engine: artery.engine.Engine.new(), ok: false, error: "cannot stat $path" } }
     if !exists {
-        return LoadResult { engine: bloodflow.engine.Engine.new(), ok: true }
+        return LoadResult { engine: artery.engine.Engine.new(), ok: true }
     }
-    let primary: Option<bloodflow.engine.Engine> = try { .Some(bloodflow.engine.Engine.load(path)?) } catch { _ => .None }
+    let primary: Option<artery.engine.Engine> = try { .Some(artery.engine.Engine.load(path)?) } catch { _ => .None }
     if primary is .Some(eng) {
         return LoadResult { engine: eng, ok: true }
     }
     let bak_path = "$path.bak"
     let has_bak = std.sys.Fs.exists(bak_path) catch { _ => false }
     if has_bak {
-        let backup: Option<bloodflow.engine.Engine> = try { .Some(bloodflow.engine.Engine.load(bak_path)?) } catch { _ => .None }
+        let backup: Option<artery.engine.Engine> = try { .Some(artery.engine.Engine.load(bak_path)?) } catch { _ => .None }
         if backup is .Some(eng) {
             return LoadResult { engine: eng, ok: true, recovered: true, error: "primary unreadable; resumed from $bak_path" }
         }
     }
-    LoadResult { engine: bloodflow.engine.Engine.new(), ok: false, error: "cannot load $path or $bak_path; refusing to overwrite" }
+    LoadResult { engine: artery.engine.Engine.new(), ok: false, error: "cannot load $path or $bak_path; refusing to overwrite" }
 }
 
 /// Last day on which a quota alert was delivered for this controller database.
@@ -65,7 +65,7 @@ pub fn write_snapshot(path: str, text: str) needs { std.sys.Fs } fails { std.sys
     if exists {
         let old = std.sys.Fs.read_text(path) catch { _ => "" }
         if old.len() > 0 {
-            let valid = try { let _ = bloodflow.engine.decode_engine(old)?; true } catch { _ => false }
+            let valid = try { let _ = artery.engine.decode_engine(old)?; true } catch { _ => false }
             if valid {
                 std.sys.Fs.write_atomic("$path.bak", std.bytes.of_str(old)) catch { _ => {} }
             }

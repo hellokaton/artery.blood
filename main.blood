@@ -1,10 +1,10 @@
-namespace bloodflow
+namespace artery
 
 const DEFAULT_API: str = "http://127.0.0.1:9090"
-const DEFAULT_DB: str = "bloodflow.tsv"
+const DEFAULT_DB: str = "artery.tsv"
 const DEFAULT_LISTEN: str = "127.0.0.1:8787"
 
-fn fmt_bytes(n: u64) -> str { bloodflow.poller.fmt_bytes(n) }
+fn fmt_bytes(n: u64) -> str { artery.poller.fmt_bytes(n) }
 
 fn parse_listen(raw: str) -> (u32, u16) {
     let addr = http.LOOPBACK
@@ -34,33 +34,33 @@ fn parse_bytes(raw: str) -> u64 {
     n * mult
 }
 
-fn build_controllers(named: Vec<(str, str)>, api: str, db: str) -> Vec<bloodflow.model.Controller> {
-    let out: Vec<bloodflow.model.Controller> = []
+fn build_controllers(named: Vec<(str, str)>, api: str, db: str) -> Vec<artery.model.Controller> {
+    let out: Vec<artery.model.Controller> = []
     if named.is_empty() {
-        out.push(bloodflow.model.Controller { name: "default", api: api.clone(), db: db.clone() })
+        out.push(artery.model.Controller { name: "default", api: api.clone(), db: db.clone() })
         return out
     }
     for (name, url) in named {
         let n = name.clone()
-        out.push(bloodflow.model.Controller { name: n.clone(), api: url.clone(), db: "$db.$n.tsv" })
+        out.push(artery.model.Controller { name: n.clone(), api: url.clone(), db: "$db.$n.tsv" })
     }
     out
 }
 
 /// Take one advisory lock per controller database for this process lifetime.
 /// Returns an empty list and false (releasing what it took) if any is busy.
-fn acquire_locks(controllers: Vec<bloodflow.model.Controller>) -> (Vec<std.os.Fd>, bool) needs { std.sys.Fs, std.sys.Stdio } {
+fn acquire_locks(controllers: Vec<artery.model.Controller>) -> (Vec<std.os.Fd>, bool) needs { std.sys.Fs, std.sys.Stdio } {
     let fds = std.Vec.new_linear<std.os.Fd>()
     for c in controllers {
-        let fd = bloodflow.storage.acquire_lock(c.db) catch {
-            bloodflow.storage.LockBusy { .. } => {
+        let fd = artery.storage.acquire_lock(c.db) catch {
+            artery.storage.LockBusy { .. } => {
                 release_locks(move fds)
-                std.sys.Stdio.eprintln("bloodflow: ${c.db} is already locked by another bloodflow process")
+                std.sys.Stdio.eprintln("artery: ${c.db} is already locked by another artery process")
                 return (std.Vec.new_linear<std.os.Fd>(), false)
             },
             std.sys.IoError { .. } => {
                 release_locks(move fds)
-                std.sys.Stdio.eprintln("bloodflow: cannot create lock file for ${c.db}")
+                std.sys.Stdio.eprintln("artery: cannot create lock file for ${c.db}")
                 return (std.Vec.new_linear<std.os.Fd>(), false)
             },
         }
@@ -74,19 +74,19 @@ fn release_locks(move fds: Vec<std.os.Fd>) needs { std.sys.Fs } {
 }
 
 fn cmd_report(db: str, top_n: u64, day: Option<u64>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let lr = bloodflow.storage.load_engine(db)
+    let lr = artery.storage.load_engine(db)
     if !lr.ok {
-        std.sys.Stdio.eprintln("bloodflow: ${lr.error}")
+        std.sys.Stdio.eprintln("artery: ${lr.error}")
         return 1
     }
     if lr.recovered {
-        std.sys.Stdio.eprintln("bloodflow: ${lr.error}")
+        std.sys.Stdio.eprintln("artery: ${lr.error}")
     }
     let e = lr.engine
     let sum = e.summary(day)
     let total = sum.up + sum.down
     let scope = if day is .Some(d) { "day $d" } else { "all days" }
-    std.sys.Stdio.write_out("bloodflow ($scope): up ${fmt_bytes(sum.up)}, down ${fmt_bytes(sum.down)}, total ${fmt_bytes(total)}\n")?
+    std.sys.Stdio.write_out("artery ($scope): up ${fmt_bytes(sum.up)}, down ${fmt_bytes(sum.down)}, total ${fmt_bytes(total)}\n")?
     let rows = e.top_hosts(day, top_n)
     if rows.is_empty() { std.sys.Stdio.write_out("no traffic recorded yet\n")?; return 0 }
     std.sys.Stdio.write_out("HOST\tUP\tDOWN\tTOTAL\n")?
@@ -97,40 +97,40 @@ fn cmd_report(db: str, top_n: u64, day: Option<u64>) -> u8 needs { std.sys.Fs, s
     0
 }
 
-fn cmd_watch(controllers: Vec<bloodflow.model.Controller>, move cfg: bloodflow.state.PollConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+fn cmd_watch(controllers: Vec<artery.model.Controller>, move cfg: artery.state.PollConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
     let (locks, ok) = acquire_locks(controllers)
     if !ok { release_locks(move locks); return 1 }
     let started = std.sys.Clock.now() / 1_000_000
-    let store = bloodflow.state.Store.load(controllers.clone(), move cfg, started)
+    let store = artery.state.Store.load(controllers.clone(), move cfg, started)
     for slot in store.slots {
         if slot.recovered {
-            std.sys.Stdio.eprintln("bloodflow: ${slot.ctrl.name}: ${slot.load_error}")
+            std.sys.Stdio.eprintln("artery: ${slot.ctrl.name}: ${slot.load_error}")
         } else if !slot.load_ok {
-            std.sys.Stdio.eprintln("bloodflow: ${slot.ctrl.name}: ${slot.load_error}")
+            std.sys.Stdio.eprintln("artery: ${slot.ctrl.name}: ${slot.load_error}")
         }
     }
-    let shared = std.sync.Shared.new_mutex<bloodflow.state.Store>(store)
-    bloodflow.poller.run(shared)
+    let shared = std.sync.Shared.new_mutex<artery.state.Store>(store)
+    artery.poller.run(shared)
     release_locks(move locks)
     0
 }
 
-fn cmd_serve(controllers: Vec<bloodflow.model.Controller>, listen: str, token: str, move cfg: bloodflow.state.PollConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client, std.tasks.Tasks } {
+fn cmd_serve(controllers: Vec<artery.model.Controller>, listen: str, token: str, move cfg: artery.state.PollConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client, std.tasks.Tasks } {
     let (locks, ok) = acquire_locks(controllers)
     if !ok { release_locks(move locks); return 1 }
     let (addr, port) = parse_listen(listen)
     let started = std.sys.Clock.now() / 1_000_000
     let interval = cfg.interval_ms
-    let store = bloodflow.state.Store.load(controllers.clone(), move cfg, started)
-    let shared = std.sync.Shared.new_mutex<bloodflow.state.Store>(store)
-    let api_store = std.sync.Shared.share<std.sync.Mutex<bloodflow.state.Store>>(shared)
+    let store = artery.state.Store.load(controllers.clone(), move cfg, started)
+    let shared = std.sync.Shared.new_mutex<artery.state.Store>(store)
+    let api_store = std.sync.Shared.share<std.sync.Mutex<artery.state.Store>>(shared)
     let auth_note = if token.len() > 0 { "token auth on /api/*" } else { "no API token (loopback only, or use --token)" }
-    std.sys.Stdio.write_out("bloodflow serve: http://127.0.0.1:$port (bind ${if addr == http.ANY_ADDR { "0.0.0.0" } else { "127.0.0.1" }}); polling ${controllers.len()} controller(s) every ${interval}ms; $auth_note\n") catch { _ => {} }
-    let served = provide { bloodflow.api.ApiApp(api_store, token.clone()) } {
+    std.sys.Stdio.write_out("artery serve: http://127.0.0.1:$port (bind ${if addr == http.ANY_ADDR { "0.0.0.0" } else { "127.0.0.1" }}); polling ${controllers.len()} controller(s) every ${interval}ms; $auth_note\n") catch { _ => {} }
+    let served = provide { artery.api.ApiApp(api_store, token.clone()) } {
         scope {
             let task = fork {
-                let ps = std.sync.Shared.share<std.sync.Mutex<bloodflow.state.Store>>(shared)
-                bloodflow.poller.run(ps)
+                let ps = std.sync.Shared.share<std.sync.Mutex<artery.state.Store>>(shared)
+                artery.poller.run(ps)
             }
             defer std.tasks.Task.cancel(move task)
             try {
@@ -141,18 +141,18 @@ fn cmd_serve(controllers: Vec<bloodflow.model.Controller>, listen: str, token: s
             }
         }
     }
-    std.sync.Shared.release_mutex<bloodflow.state.Store>(move shared)
+    std.sync.Shared.release_mutex<artery.state.Store>(move shared)
     release_locks(move locks)
     if served {
         0
     } else {
-        std.sys.Stdio.eprintln("bloodflow: serve failed (port in use or listener error)")
+        std.sys.Stdio.eprintln("artery: serve failed (port in use or listener error)")
         1
     }
 }
 
 fn usage() -> str {
-    "bloodflow — per-domain Mihomo traffic accounting\n\nUSAGE:\n  bloodflow watch --api URL --db FILE [--interval-ms 1000] [--print-every 60] [--ticks N]\n  bloodflow watch --controller NAME=URL [--controller NAME=URL ...] --db BASE.tsv\n  bloodflow serve [--listen 127.0.0.1:8787] [--token TOKEN] [--api URL --db FILE | --controller NAME=URL ...]\n  bloodflow report --db FILE [--top 20] [--today | --day DAY]\n\nOPTIONS:\n  --quota SIZE       daily quota alert threshold (e.g. 10GiB, 500MiB, 1073741824)\n  --webhook URL      POST JSON alert to URL when a controller crosses --quota\n  --bark-key KEY     Bark push key (https://api.day.app/push)\n  --listen ADDR:PORT serve listen address (default 127.0.0.1:8787)\n  --token TOKEN      require X-Bloodflow-Token or Bearer on /api/* (needs --listen non-loopback)\n  --save-every-ms N  snapshot persistence cadence (default 2000)\n  --keep-days N      prune rows older than N days (default 90, 0 = keep forever)\n\nDEFAULT API: http://127.0.0.1:9090\nDEFAULT DB:  bloodflow.tsv\n"
+    "artery — per-domain Mihomo traffic accounting\n\nUSAGE:\n  artery watch --api URL --db FILE [--interval-ms 1000] [--print-every 60] [--ticks N]\n  artery watch --controller NAME=URL [--controller NAME=URL ...] --db BASE.tsv\n  artery serve [--listen 127.0.0.1:8787] [--token TOKEN] [--api URL --db FILE | --controller NAME=URL ...]\n  artery report --db FILE [--top 20] [--today | --day DAY]\n\nOPTIONS:\n  --quota SIZE       daily quota alert threshold (e.g. 10GiB, 500MiB, 1073741824)\n  --webhook URL      POST JSON alert to URL when a controller crosses --quota\n  --bark-key KEY     Bark push key (https://api.day.app/push)\n  --listen ADDR:PORT serve listen address (default 127.0.0.1:8787)\n  --token TOKEN      require X-Artery-Token or Bearer on /api/* (needs --listen non-loopback)\n  --save-every-ms N  snapshot persistence cadence (default 2000)\n  --keep-days N      prune rows older than N days (default 90, 0 = keep forever)\n\nDEFAULT API: http://127.0.0.1:9090\nDEFAULT DB:  artery.tsv\n"
 }
 
 fn cli() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client, std.tasks.Tasks } fails { std.sys.IoError } {
@@ -162,8 +162,8 @@ fn cli() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, st
     let db: str = DEFAULT_DB
     let api: str = DEFAULT_API
     let listen: str = DEFAULT_LISTEN
-    let token: str = std.sys.Env.var("BLOODFLOW_TOKEN") ?? ""
-    let cfg = bloodflow.state.PollConfig {}
+    let token: str = std.sys.Env.var("ARTERY_TOKEN") ?? ""
+    let cfg = artery.state.PollConfig {}
     let top: u64 = 20
     let day: Option<u64> = .None
     let today = false
@@ -181,7 +181,7 @@ fn cli() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, st
         if k == "--save-every-ms" && i + 1 < a.len() { cfg.save_every_ms = std.num.parse_u64(a[i + 1]) ?? 2000; continue(i + 2) }
         if k == "--keep-days" && i + 1 < a.len() { cfg.keep_days = std.num.parse_u64(a[i + 1]) ?? 90; continue(i + 2) }
         if k == "--top" && i + 1 < a.len() { top = std.num.parse_u64(a[i + 1]) ?? 20; continue(i + 2) }
-        if k == "--day" && i + 1 < a.len() { day = .Some(std.num.parse_u64(a[i + 1]) ?? bloodflow.poller.today_day()); continue(i + 2) }
+        if k == "--day" && i + 1 < a.len() { day = .Some(std.num.parse_u64(a[i + 1]) ?? artery.poller.today_day()); continue(i + 2) }
         if k == "--today" { today = true; continue(i + 1) }
         if k == "--quota" && i + 1 < a.len() { cfg.alerts.quota_bytes = parse_bytes(a[i + 1]); continue(i + 2) }
         if k == "--webhook" && i + 1 < a.len() { cfg.alerts.webhook_url = a[i + 1].clone(); continue(i + 2) }
@@ -198,7 +198,7 @@ fn cli() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, st
         }
         continue(i + 1)
     }
-    if today { day = .Some(bloodflow.poller.today_day()) }
+    if today { day = .Some(artery.poller.today_day()) }
     let controllers = build_controllers(named, api, db)
     if cmd == "report" {
         let report_db = if controllers.len() == 1 { controllers[0].db.clone() } else { db.clone() }
@@ -224,7 +224,7 @@ pub fn main() -> u8 {
         try {
             cli()?
         } catch {
-            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bloodflow: io error"); 1 },
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("artery: io error"); 1 },
         }
     }
 }

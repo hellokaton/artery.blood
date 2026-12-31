@@ -1,4 +1,4 @@
-namespace bloodflow.engine
+namespace artery.engine
 
 @derive(Copy, Eq, Show)
 pub struct Totals {
@@ -54,7 +54,7 @@ fn add_row(mut e: Engine, day: u64, host: str, chain: str, process: str, rule: s
 }
 
 /// Apply one `/connections` snapshot. Returns bytes attributed in this sample.
-pub fn Engine.apply_sample(mut e: Engine, resp: bloodflow.model.ConnectionsResponse, day: u64) -> u64 {
+pub fn Engine.apply_sample(mut e: Engine, resp: artery.model.ConnectionsResponse, day: u64) -> u64 {
     let next = Map.new<str, ConnMark>()
     let before = e.seeded
     let added: u64 = 0
@@ -208,16 +208,16 @@ pub fn Engine.load(path: str) -> Engine needs { std.sys.Fs } fails { std.sys.IoE
 
 test "deltas are counted once and restart seeds baseline" {
     let e = Engine.new()
-    let c = bloodflow.model.Connection {
+    let c = artery.model.Connection {
         id: "one",
-        metadata: bloodflow.model.Metadata { host: "example.com", process: "curl" },
+        metadata: artery.model.Metadata { host: "example.com", process: "curl" },
         upload: 10, download: 100, chains: ["HK-AUTO"], rule: "DomainSuffix",
     }
-    let r = bloodflow.model.ConnectionsResponse { connections: [c] }
+    let r = artery.model.ConnectionsResponse { connections: [c] }
     assert e.apply_sample(r, 1) == 0 // first snapshot is a baseline
     assert e.summary(.None).down == 0
-    let c2 = bloodflow.model.Connection { id: "one", metadata: bloodflow.model.Metadata { host: "example.com", process: "curl" }, upload: 15, download: 160, chains: ["HK-AUTO"], rule: "DomainSuffix" }
-    let r2 = bloodflow.model.ConnectionsResponse { connections: [c2] }
+    let c2 = artery.model.Connection { id: "one", metadata: artery.model.Metadata { host: "example.com", process: "curl" }, upload: 15, download: 160, chains: ["HK-AUTO"], rule: "DomainSuffix" }
+    let r2 = artery.model.ConnectionsResponse { connections: [c2] }
     assert e.apply_sample(r2, 1) == 65
     assert e.summary(.None).up == 5
     assert e.summary(.None).down == 60
@@ -227,10 +227,10 @@ test "deltas are counted once and restart seeds baseline" {
 
 test "new connection after seed counts its full bytes" {
     let e = Engine.new()
-    let empty = bloodflow.model.ConnectionsResponse {}
+    let empty = artery.model.ConnectionsResponse {}
     assert e.apply_sample(empty, 7) == 0
-    let c = bloodflow.model.Connection { id: "new", metadata: bloodflow.model.Metadata { host: "x.com" }, upload: 1, download: 20, chains: ["SOCIAL"] }
-    let r = bloodflow.model.ConnectionsResponse { connections: [c] }
+    let c = artery.model.Connection { id: "new", metadata: artery.model.Metadata { host: "x.com" }, upload: 1, download: 20, chains: ["SOCIAL"] }
+    let r = artery.model.ConnectionsResponse { connections: [c] }
     assert e.apply_sample(r, 7) == 21
     assert e.summary(.Some(7)).down == 20
     assert e.summary(.Some(8)).down == 0
@@ -238,28 +238,28 @@ test "new connection after seed counts its full bytes" {
 
 test "saved active markers resume accounting and malformed data is rejected" {
     provide { std.sys.Host } {
-        let path = "/tmp/bloodflow_marker_test_${std.sys.Clock.now()}.tsv"
+        let path = "/tmp/artery_marker_test_${std.sys.Clock.now()}.tsv"
         let e = Engine.new()
-        let c = bloodflow.model.Connection {
+        let c = artery.model.Connection {
             id: "c1",
-            metadata: bloodflow.model.Metadata { host: "a.com", process: "curl" },
+            metadata: artery.model.Metadata { host: "a.com", process: "curl" },
             upload: 10, download: 100, chains: ["HK"], rule: "Match",
         }
-        let r = bloodflow.model.ConnectionsResponse { connections: [c] }
+        let r = artery.model.ConnectionsResponse { connections: [c] }
         assert e.apply_sample(r, 3) == 0
-        bloodflow.storage.write_snapshot(path, e.encode())?
+        artery.storage.write_snapshot(path, e.encode())?
         let e2 = Engine.load(path)?
         assert e2.seeded()
         assert e2.active_count() == 1
-        let c2 = bloodflow.model.Connection {
+        let c2 = artery.model.Connection {
             id: "c1",
-            metadata: bloodflow.model.Metadata { host: "a.com", process: "curl" },
+            metadata: artery.model.Metadata { host: "a.com", process: "curl" },
             upload: 16, download: 140, chains: ["HK"], rule: "Match",
         }
-        let r2 = bloodflow.model.ConnectionsResponse { connections: [c2] }
+        let r2 = artery.model.ConnectionsResponse { connections: [c2] }
         assert e2.apply_sample(r2, 3) == 46
         // A second save leaves the last good snapshot as .bak.
-        bloodflow.storage.write_snapshot(path, e2.encode())?
+        artery.storage.write_snapshot(path, e2.encode())?
         assert std.sys.Fs.exists("$path.bak") catch { _ => false }
         // Corrupt primary: strict load must fail, backup must still decode.
         std.sys.Fs.write_atomic(path, std.bytes.of_str("garbage\n"))?
@@ -272,17 +272,17 @@ test "saved active markers resume accounting and malformed data is rejected" {
     }
 }
 
-fn sample_one(id: str) -> bloodflow.model.ConnectionsResponse {
-    bloodflow.model.ConnectionsResponse { connections: [bloodflow.model.Connection {
-        id: id.clone(), metadata: bloodflow.model.Metadata { host: "h.com" }, upload: 1, download: 100, chains: ["P"], rule: "Match",
+fn sample_one(id: str) -> artery.model.ConnectionsResponse {
+    artery.model.ConnectionsResponse { connections: [artery.model.Connection {
+        id: id.clone(), metadata: artery.model.Metadata { host: "h.com" }, upload: 1, download: 100, chains: ["P"], rule: "Match",
     }] }
 }
 
 test "retention prunes days before cutoff" {
     let e = Engine.new()
-    let _ = e.apply_sample(bloodflow.model.ConnectionsResponse {}, 1)
+    let _ = e.apply_sample(artery.model.ConnectionsResponse {}, 1)
     let _ = e.apply_sample(sample_one("a"), 10)
-    let _ = e.apply_sample(bloodflow.model.ConnectionsResponse { connections: [] }, 11)
+    let _ = e.apply_sample(artery.model.ConnectionsResponse { connections: [] }, 11)
     let _ = e.apply_sample(sample_one("b"), 12)
     assert e.summary(.Some(10)).down == 100
     let removed = e.prune_before(11)

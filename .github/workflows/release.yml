@@ -7,28 +7,31 @@ on:
 permissions:
   contents: write
 
+env:
+  BLOOD_CPU: generic
+
 jobs:
-  build:
+  build-unix:
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15
             target: macos-arm64
-            asset: bloodflow-macos-arm64
-            smoke: ./bloodflow-macos-arm64 report --db /tmp/bloodflow-smoke.tsv
-          - runner: macos-15-intel
+            asset: artery-macos-arm64
+            smoke: ./artery-macos-arm64 report --db /tmp/artery-smoke.tsv
+          - runner: macos-15
             target: macos-x64
-            asset: bloodflow-macos-x64
-            smoke: ./bloodflow-macos-x64 report --db /tmp/bloodflow-smoke.tsv
+            asset: artery-macos-x64
+            smoke: ""
           - runner: ubuntu-24.04
             target: linux-x64
-            asset: bloodflow-linux-x64
-            smoke: ./bloodflow-linux-x64 report --db /tmp/bloodflow-smoke.tsv
+            asset: artery-linux-x64
+            smoke: ./artery-linux-x64 report --db /tmp/artery-smoke.tsv
           - runner: ubuntu-24.04-arm
             target: linux-arm64
-            asset: bloodflow-linux-arm64
-            smoke: ./bloodflow-linux-arm64 report --db /tmp/bloodflow-smoke.tsv
+            asset: artery-linux-arm64
+            smoke: ./artery-linux-arm64 report --db /tmp/artery-smoke.tsv
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -41,10 +44,10 @@ jobs:
       - name: Fetch dependencies
         run: blood pkg fetch
       - name: Build release binary
-        run: blood build --release --target ${{ matrix.target }} bloodflow.main -o ${{ matrix.asset }}
+        run: blood build --release --target ${{ matrix.target }} artery.main -o ${{ matrix.asset }}
       - name: Smoke test
         run: |
-          ${{ matrix.smoke }}
+          if [ -n "${{ matrix.smoke }}" ]; then ${{ matrix.smoke }}; fi
           ls -lh ${{ matrix.asset }}
           file ${{ matrix.asset }} || true
       - name: Upload artifact
@@ -54,8 +57,37 @@ jobs:
           path: ${{ matrix.asset }}
           if-no-files-found: error
 
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          irm https://blood-lang.org/install.ps1 | iex
+          $bin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          & (Join-Path $bin "blood.exe") --version
+      - name: Fetch dependencies
+        shell: pwsh
+        run: blood pkg fetch
+      - name: Build release binary
+        shell: pwsh
+        run: blood build --release --target windows-x64 artery.main -o artery-windows-x64.exe
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          .\artery-windows-x64.exe report --db "$env:TEMP\artery-smoke.tsv"
+          Get-Item artery-windows-x64.exe | Format-List Name, Length
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: artery-windows-x64.exe
+          path: artery-windows-x64.exe
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build-unix, build-windows]
     runs-on: ubuntu-24.04
     steps:
       - name: Download artifacts
@@ -66,13 +98,13 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum bloodflow-* > SHA256SUMS
+          sha256sum artery-* > SHA256SUMS
           cat SHA256SUMS
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/bloodflow-*
+            dist/artery-*
             dist/SHA256SUMS
           generate_release_notes: true
           fail_on_unmatched_files: true

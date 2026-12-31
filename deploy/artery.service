@@ -1,0 +1,18 @@
+# systemd user unit for x1-dev / Linux
+# mkdir -p ~/.config/systemd/user && cp deploy/artery.service ~/.config/systemd/user/
+# systemctl --user daemon-reload && systemctl --user enable --now artery.service
+[Unit]
+Description=artery per-domain Mihomo traffic accounting
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/artery watch --api http://127.0.0.1:9090 --db %h/.local/share/artery/usage.tsv --interval-ms 1000 --print-every 60
+Restart=on-failure
+RestartSec=5
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

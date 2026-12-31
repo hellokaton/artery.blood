@@ -1,4 +1,4 @@
-namespace bloodflow.state
+namespace artery.state
 
 pub struct AlertConfig {
     pub quota_bytes: u64 = 0,
@@ -81,8 +81,8 @@ pub struct Health {
 /// One controller slot. The engine is owned here; only the poller task mutates
 /// a Store, everyone else reads it under its mutex.
 pub struct Slot {
-    pub ctrl: bloodflow.model.Controller,
-    pub engine: bloodflow.engine.Engine,
+    pub ctrl: artery.model.Controller,
+    pub engine: artery.engine.Engine,
     pub load_ok: bool = true,
     pub load_error: str = "",
     pub last_error: str = "",
@@ -114,13 +114,13 @@ pub struct AlertDecision {
     pub today_total: u64 = 0,
 }
 
-pub fn Store.load(controllers: Vec<bloodflow.model.Controller>, move cfg: PollConfig, started_ms: u64) -> Store needs { std.sys.Fs } {
+pub fn Store.load(controllers: Vec<artery.model.Controller>, move cfg: PollConfig, started_ms: u64) -> Store needs { std.sys.Fs } {
     let slots: Vec<Slot> = []
     for c in controllers {
-        let lr = bloodflow.storage.load_engine(c.db)
-        let nd = bloodflow.storage.load_alert_day(c.db)
+        let lr = artery.storage.load_engine(c.db)
+        let nd = artery.storage.load_alert_day(c.db)
         slots.push(Slot {
-            ctrl: bloodflow.model.Controller { name: c.name.clone(), api: c.api.clone(), db: c.db.clone() },
+            ctrl: artery.model.Controller { name: c.name.clone(), api: c.api.clone(), db: c.db.clone() },
             engine: lr.engine,
             load_ok: lr.ok,
             load_error: lr.error,
@@ -132,7 +132,7 @@ pub fn Store.load(controllers: Vec<bloodflow.model.Controller>, move cfg: PollCo
     Store { slots, started_ms, cfg }
 }
 
-pub fn Store.apply_sample(mut s: Store, idx: u64, resp: bloodflow.model.ConnectionsResponse, day: u64, now_ms: u64) -> ApplyResult {
+pub fn Store.apply_sample(mut s: Store, idx: u64, resp: artery.model.ConnectionsResponse, day: u64, now_ms: u64) -> ApplyResult {
     if idx >= s.slots.len() { return ApplyResult {} }
     let added = s.slots[idx].engine.apply_sample(resp, day)
     let sum = s.slots[idx].engine.summary(.Some(day))
@@ -185,7 +185,7 @@ pub fn Store.prune(mut s: Store, today: u64, keep_days: u64) -> u64 {
     removed
 }
 
-fn rows_of(e: bloodflow.engine.Engine, day: Option<u64>, limit: u64) -> Vec<HostRow> {
+fn rows_of(e: artery.engine.Engine, day: Option<u64>, limit: u64) -> Vec<HostRow> {
     let out: Vec<HostRow> = []
     for h in e.top_hosts(day, limit) {
         out.push(HostRow { host: h.host.clone(), up: h.up, down: h.down, total: h.up + h.down })
@@ -195,7 +195,7 @@ fn rows_of(e: bloodflow.engine.Engine, day: Option<u64>, limit: u64) -> Vec<Host
 
 pub fn Store.report(s: Store, day: Option<u64>, top: u64, today: u64) -> Report {
     let views: Vec<ControllerView> = []
-    let combined = Map.new<str, bloodflow.engine.Totals>()
+    let combined = Map.new<str, artery.engine.Totals>()
     let total_up: u64 = 0
     let total_down: u64 = 0
     for slot in s.slots {
@@ -203,8 +203,8 @@ pub fn Store.report(s: Store, day: Option<u64>, top: u64, today: u64) -> Report 
         let sum = e.summary(day)
         let all_hosts = rows_of(e, day, 1000)
         for h in all_hosts {
-            let prev = combined.lookup(h.host) ?? bloodflow.engine.Totals {}
-            combined.insert(h.host.clone(), bloodflow.engine.Totals { up: prev.up + h.up, down: prev.down + h.down })
+            let prev = combined.lookup(h.host) ?? artery.engine.Totals {}
+            combined.insert(h.host.clone(), artery.engine.Totals { up: prev.up + h.up, down: prev.down + h.down })
         }
         let hosts = if all_hosts.len() > top { all_hosts.slice(0, top) } else { all_hosts }
         total_up += sum.up

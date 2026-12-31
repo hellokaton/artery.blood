@@ -1,4 +1,4 @@
-namespace bloodflow.api
+namespace artery.api
 
 fn query_param(query: str, key: str) -> str {
     let pat = "$key="
@@ -25,7 +25,7 @@ fn top_param(q: str) -> u64 {
 
 fn authorized(token: str, req: http.Request) -> bool {
     if token.len() == 0 { return true }
-    let direct = http.Request.header(req, "x-bloodflow-token") ?? ""
+    let direct = http.Request.header(req, "x-artery-token") ?? ""
     if direct == token { return true }
     let auth = http.Request.header(req, "authorization") ?? ""
     auth == "Bearer $token"
@@ -33,7 +33,7 @@ fn authorized(token: str, req: http.Request) -> bool {
 
 /// HTTP adapter over the shared in-memory Store. It performs no disk I/O and
 /// no aggregation outside the store lock; the poller task is the only writer.
-pub layer ApiApp(move store: std.sync.Shared<std.sync.Mutex<bloodflow.state.Store>>, move token: str): http.App needs { std.sys.Clock } {
+pub layer ApiApp(move store: std.sync.Shared<std.sync.Mutex<artery.state.Store>>, move token: str): http.App needs { std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/api/health", 1)?
@@ -49,16 +49,16 @@ pub layer ApiApp(move store: std.sync.Shared<std.sync.Mutex<bloodflow.state.Stor
             return http.Response.text(401, "{\"error\":\"unauthorized\"}").with_content_type("application/json").with_header("www-authenticate", "Bearer")
         }
         let q = std.text.from_utf8_slice(http.Request.query(req)) ?? ""
-        let today = bloodflow.poller.today_day()
+        let today = artery.poller.today_day()
         if req.route_id == 1u32 {
-            let h = std.sync.Shared.with_mutex<bloodflow.state.Store, bloodflow.state.Health>(store, |mut st: bloodflow.state.Store| -> bloodflow.state.Health {
+            let h = std.sync.Shared.with_mutex<artery.state.Store, artery.state.Health>(store, |mut st: artery.state.Store| -> artery.state.Health {
                 st.health(today)
             })
             return http.Response.json(200, h).with_header("cache-control", "no-store")
         }
         let day = day_param(q, today)
         let top = top_param(q)
-        let report = std.sync.Shared.with_mutex<bloodflow.state.Store, bloodflow.state.Report>(store, |mut st: bloodflow.state.Store| -> bloodflow.state.Report {
+        let report = std.sync.Shared.with_mutex<artery.state.Store, artery.state.Report>(store, |mut st: artery.state.Store| -> artery.state.Report {
             st.report(day, top, today)
         })
         http.Response.json(200, report).with_header("cache-control", "no-store")
@@ -70,7 +70,7 @@ const DASHBOARD: str = r##"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>bloodflow</title>
+<title>artery</title>
 <style>
 :root{color-scheme:dark;--bg:#0b0d12;--panel:#12161f;--line:#1f2633;--fg:#e6ebf5;--muted:#8592a8;--accent:#4f8cff;--up:#ffb454;--down:#39d98a;--bad:#ff6b6b}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
@@ -102,7 +102,7 @@ td.num,th.num{text-align:right}
 <body>
 <div class="wrap">
 <header>
-  <h1>bloodflow</h1><span class="mock">per-domain Mihomo traffic</span>
+  <h1>artery</h1><span class="mock">per-domain Mihomo traffic</span>
   <span class="spacer"></span>
   <select id="day"><option value="today">Today (UTC+8)</option><option value="all">All time</option></select>
   <button id="refresh">Refresh</button>
@@ -130,11 +130,11 @@ let token=localStorage.getItem('bf_token')||'';
 const daySel=document.getElementById('day');
 async function load(){
   const day=daySel.value;
-  const headers={}; if(token) headers['X-Bloodflow-Token']=token;
+  const headers={}; if(token) headers['X-Artery-Token']=token;
   try{
     const r=await fetch('/api/report?day='+encodeURIComponent(day)+'&top=50',{cache:'no-store',headers});
     if(r.status===401){
-      const t=prompt('bloodflow API token');
+      const t=prompt('artery API token');
       if(t){ token=t; localStorage.setItem('bf_token',t); return load(); }
       throw new Error('unauthorized — click Token to set it');
     }
@@ -154,7 +154,7 @@ async function load(){
 }
 daySel.addEventListener('change',load);
 document.getElementById('refresh').addEventListener('click',load);
-document.getElementById('tokenBtn').addEventListener('click',()=>{ token=prompt('bloodflow API token (empty clears)',token)||''; if(token) localStorage.setItem('bf_token',token); else localStorage.removeItem('bf_token'); load(); });
+document.getElementById('tokenBtn').addEventListener('click',()=>{ token=prompt('artery API token (empty clears)',token)||''; if(token) localStorage.setItem('bf_token',token); else localStorage.removeItem('bf_token'); load(); });
 load();setInterval(load,5000);
 </script>
 </body>
@@ -163,14 +163,14 @@ load();setInterval(load,5000);
 
 test "api enforces token and serves dashboard" {
     provide { std.sys.Host } {
-        let store = bloodflow.state.Store { slots: Vec.new<bloodflow.state.Slot>() }
-        let shared = std.sync.Shared.new_mutex<bloodflow.state.Store>(store)
-        provide { bloodflow.api.ApiApp(shared, "tok") } {
+        let store = artery.state.Store { slots: Vec.new<artery.state.Slot>() }
+        let shared = std.sync.Shared.new_mutex<artery.state.Store>(store)
+        provide { artery.api.ApiApp(shared, "tok") } {
             let unauth = http.call(.Get, "/api/health")
             assert unauth.status == 401
-            let bad = http.call(.Get, "/api/health", "X-Bloodflow-Token: nope")
+            let bad = http.call(.Get, "/api/health", "X-Artery-Token: nope")
             assert bad.status == 401
-            let ok = http.call(.Get, "/api/health", "X-Bloodflow-Token: tok")
+            let ok = http.call(.Get, "/api/health", "X-Artery-Token: tok")
             assert ok.status == 200
             let rep = http.call(.Get, "/api/report?day=all&top=5", "Authorization: Bearer tok")
             assert rep.status == 200
