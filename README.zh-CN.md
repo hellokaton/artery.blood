@@ -73,7 +73,7 @@ irm https://raw.githubusercontent.com/hellokaton/artery.blood/main/install.ps1 |
 
 ```sh
 git clone https://github.com/hellokaton/artery.blood.git
-cd artery
+cd artery.blood
 blood pkg fetch
 blood test
 blood build --release artery.main -o artery

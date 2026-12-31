@@ -73,7 +73,7 @@ Requires [Blood](https://github.com/anomalyco/blood) 0.0.28+.
 
 ```sh
 git clone https://github.com/hellokaton/artery.blood.git
-cd artery
+cd artery.blood
 blood pkg fetch
 blood test
 blood build --release artery.main -o artery
